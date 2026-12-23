@@ -50,7 +50,7 @@
           {% endfor %}
         </div>
         <div class="actions">
-          {% if !article.source_removed %}
+          {% if !article.source_removed || !article.read %}
           <button type="button" data-mark="read" aria-describedby="article-{{ article.id }}">
             <span class="off">Mark as read</span><span class="on">Mark as unread</span></button>
           {% endif %}

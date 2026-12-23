@@ -68,6 +68,7 @@ fn article(entry: Entry, address: &Url, now: i64) -> Option<NewArticle> {
 fn article_link(links: &[Link], address: &Url) -> Option<Url> {
     links
         .iter()
+        .filter(|link| link.rel.as_deref() != Some("self"))
         .filter_map(|link| {
             let url = address
                 .join(&link.href)
@@ -189,7 +190,9 @@ mod tests {
             <entry><title>Script</title><link href="javascript:alert(1)"/></entry>
             <entry><title>File</title><link href="file:///etc/passwd"/></entry>
             <entry><title>The feed itself</title><link href=""/><link href="#1"/>
-                <link rel="self" href="https://example.com/blog/feed.xml?token=secret"/></entry>
+                <link href="https://example.com/blog/feed.xml?token=secret"/></entry>
+            <entry><title>The feed before a redirect</title>
+                <link rel="self" href="https://example.com/start?token=secret"/></entry>
             <entry><title>No link</title></entry>
             <entry><link href="/no-title"/></entry>"##,
         );

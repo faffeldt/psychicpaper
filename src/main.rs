@@ -13,6 +13,7 @@ use std::{
 use anyhow::{Context, Result};
 use tokio::{
     net::TcpListener,
+    runtime::Runtime,
     signal::unix::{SignalKind, signal},
     sync::Notify,
     time::sleep,
@@ -20,8 +21,15 @@ use tokio::{
 
 const SHUTDOWN_LIMIT: Duration = Duration::from_secs(5);
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
+    let runtime = Runtime::new()?;
+    let result = runtime.block_on(run());
+    // A DNS lookup that hangs would otherwise keep the process alive.
+    runtime.shutdown_timeout(Duration::from_secs(1));
+    result
+}
+
+async fn run() -> Result<()> {
     tracing_subscriber::fmt().with_ansi(stdout().is_terminal()).init();
 
     let config = config::Config::from_env()?;

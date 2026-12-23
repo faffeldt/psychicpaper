@@ -640,15 +640,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn articles_of_removed_sources_cannot_be_marked_as_unread_and_vanish() {
+    async fn articles_of_removed_sources_can_only_move_to_a_page_that_shows_them() {
         let app = app();
-        collect(&app, GOLEM, &["First"]).await;
+        collect(&app, GOLEM, &["Read", "Saved"]).await;
         change(&app, r#"{"ids": [1], "read": true}"#, &[]).await;
-        assert!(page(&app, "/history").await.contains(r#"data-mark="read""#));
+        change(&app, r#"{"ids": [2], "saved": true}"#, &[]).await;
+        let can_change_read = async |path| page(&app, path).await.contains(r#"data-mark="read""#);
+        assert!(can_change_read("/history").await);
 
         app.db.call(|tx| db::remove_source(tx, GOLEM, 1)).await.unwrap();
-        let history = page(&app, "/history").await;
-        assert!(history.contains("First") && !history.contains(r#"data-mark="read""#));
+        assert!(!can_change_read("/history").await);
+        assert!(can_change_read("/saved").await);
     }
 
     #[tokio::test]

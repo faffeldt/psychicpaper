@@ -66,7 +66,7 @@ mod tests {
             ("PSYCHICPAPER_LISTEN", "0.0.0.0:9000"),
             ("PSYCHICPAPER_DB", "/data/news.db"),
             ("PSYCHICPAPER_INTERVAL_MINUTES", "30"),
-            ("TZ", "Europe/Berlin"),
+            ("TZ", ":Europe/Berlin"),
         ])
         .unwrap();
         assert_eq!(config.listen, "0.0.0.0:9000".parse().unwrap());

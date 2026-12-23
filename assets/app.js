@@ -28,8 +28,8 @@ function countUnread(source, difference) {
   }
 }
 
-async function markAll(button) {
-  if (undoable.length) {
+async function markAll(button, undo) {
+  if (undo) {
     await mark(undoable, "read", false);
     undoable = [];
   } else {
@@ -50,7 +50,10 @@ async function rate(article, rating) {
   }
 }
 
-/** Runs actions one after the other, so each one starts from the result of the one before. */
+/**
+ * Runs actions one after the other, so each one starts from the result of the one before.
+ * What a click means is decided before that, so an impatient second click repeats the first instead of undoing it.
+ */
 function attempt(action) {
   const message = document.querySelector("#message");
   message.textContent = "";
@@ -70,12 +73,14 @@ document.addEventListener("click", (event) => {
   const article = button?.closest("article");
   if (button?.dataset.mark) {
     const field = button.dataset.mark;
-    attempt(() => mark([article], field, article.dataset[field] === "false"));
+    const value = article.dataset[field] === "false";
+    attempt(() => mark([article], field, value));
   } else if (button?.dataset.rate) {
-    const { rate: rating } = button.dataset;
-    attempt(() => rate(article, article.dataset.rating === rating ? "" : rating));
+    const rating = article.dataset.rating === button.dataset.rate ? "" : button.dataset.rate;
+    attempt(() => rate(article, rating));
   } else if (button?.dataset.markAll !== undefined) {
-    attempt(() => markAll(button));
+    const undo = undoable.length > 0;
+    attempt(() => markAll(button, undo));
   }
 });
 

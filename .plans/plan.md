@@ -43,7 +43,7 @@ Without that data, the page falls back to newest first.
 - Reading and saving works on desktop and phone.
 - A restart loses nothing, and one broken source does not affect the others.
 
-**Known limit:** the feed-rs library rejects a whole Atom feed when one entry has an empty summary.
+**Known limit:** the feed-rs library rejects a whole Atom feed when one entry has an empty title or summary.
 The source then shows up as failing. None of the six sources does this today.
 
 **Sources**
