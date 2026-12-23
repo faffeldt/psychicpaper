@@ -1,0 +1,86 @@
+{% extends "base.html" %}
+
+{% block title %}{{ title }}{% endblock %}
+
+{% block main %}
+<main data-list="{{ title }}">
+  <h1>{{ title }}</h1>
+
+  {% if let List::Unread { source: selected } = list %}
+  <nav class="filters" aria-label="Filter by source">
+    <a href="/"{% if selected.is_none() %} aria-current="true"{% endif %}>
+      All <span data-unread>{{ unread }}</span></a>
+    {% for source in sources %}
+    <a href="/?source={{ source.id }}"{% if selected.as_ref() == Some(source.id) %} aria-current="true"{% endif %}>
+      {{ source.name }} <span data-unread="{{ source.name }}">{{ source.unread }}</span></a>
+    {% endfor %}
+  </nav>
+  {% endif %}
+
+  {% for day in days %}
+  <section>
+    <h2>{{ day.name }}</h2>
+    {% for item in day.articles %}
+    {% let article = item.article %}
+    <article data-id="{{ article.id }}" data-source="{{ article.source }}"
+      data-read="{{ article.read }}" data-saved="{{ article.saved }}">
+      <h3 id="article-{{ article.id }}">
+        <a href="{{ article.url }}" target="_blank" rel="noreferrer">{{ article.title }}</a>
+      </h3>
+      {% if let Some(teaser) = article.teaser %}
+      <p class="teaser">{{ teaser }}</p>
+      {% endif %}
+      <footer>
+        <p>{{ article.source }} · <time datetime="{{ item.published.at }}">{{ item.published.text }}</time></p>
+        <div class="actions">
+          <button type="button" data-mark="read" aria-describedby="article-{{ article.id }}">
+            <span class="off">Mark as read</span><span class="on">Mark as unread</span></button>
+          <button type="button" data-mark="saved" aria-describedby="article-{{ article.id }}">
+            <span class="off">Save</span><span class="on">Unsave</span></button>
+        </div>
+      </footer>
+    </article>
+    {% endfor %}
+  </section>
+  {% else %}
+  <div class="empty">
+    {% match list %}
+    {% when List::Unread { source: Some(_) } %}
+    <p>Nothing unread from this source.</p>
+    <p><a href="/">Show all sources</a></p>
+    {% when List::Unread { source: None } %}
+    {% if sources.is_empty() %}
+    <p>There are no sources yet.</p>
+    <p><a href="/sources">Add your first source</a></p>
+    {% else %}
+    <p>You are all caught up.</p>
+    <p>New articles appear here after the next check.</p>
+    {% endif %}
+    {% when List::Saved %}
+    <p>Nothing saved yet.</p>
+    <p>Press “Save” on an article to keep it here.</p>
+    {% when List::History %}
+    <p>Nothing read yet.</p>
+    <p>Articles you mark as read are listed here.</p>
+    {% endmatch %}
+  </div>
+  {% endfor %}
+
+  {% if shown > 0 %}
+  <div class="end">
+    {% if let List::Unread { .. } = list %}
+    <button type="button" class="strong" data-mark-all>
+      <span class="off">Mark all shown as read</span><span class="on">Undo</span></button>
+    {% endif %}
+    {% if let Some(more) = more %}
+    <p>There are more than the {{ shown }} articles shown.</p>
+    <a class="button" href="{{ path }}?
+      {%- if let List::Unread { source: Some(id) } = list %}source={{ id }}&amp;{% endif -%}
+      limit={{ more.limit }}#article-{{ more.last_id }}">Show more</a>
+    {% else %}
+    <p>That is everything.</p>
+    {% endif %}
+  </div>
+  {% endif %}
+</main>
+{% endblock %}
