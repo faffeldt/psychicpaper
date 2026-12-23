@@ -3,7 +3,6 @@
 use std::{
     path::Path,
     sync::{Arc, Mutex, PoisonError},
-    time::Duration,
 };
 
 use anyhow::{Context, Result};
@@ -25,7 +24,6 @@ pub struct Db(Arc<Mutex<Connection>>);
 impl Db {
     pub fn open(path: &Path) -> Result<Self> {
         let mut conn = Connection::open(path).with_context(|| format!("cannot open {}", path.display()))?;
-        conn.busy_timeout(Duration::from_secs(5))?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "foreign_keys", true)?;
         migrate(&mut conn)?;
@@ -133,6 +131,7 @@ pub struct Article {
     pub teaser: Option<String>,
     pub source_id: i64,
     pub source: String,
+    pub source_removed: bool,
     pub published_at: i64,
     pub read: bool,
     pub saved: bool,
@@ -245,19 +244,16 @@ pub fn record_failure(tx: &Transaction, source: i64, error: &str, next_fetch_at:
 
 pub fn articles(tx: &Transaction, list: List, limit: u32) -> rusqlite::Result<Vec<Article>> {
     let (listed_at, filter, source) = match list {
-        List::Unread { source } => (
-            "published_at",
-            "a.read_at IS NULL AND s.removed_at IS NULL AND (?1 IS NULL OR s.id = ?1)",
-            source,
-        ),
-        List::Saved => ("saved_at", "a.saved_at IS NOT NULL AND ?1 IS NULL", None),
-        List::History => ("read_at", "a.read_at IS NOT NULL AND ?1 IS NULL", None),
+        List::Unread { source } => ("published_at", "a.read_at IS NULL AND s.removed_at IS NULL", source),
+        List::Saved => ("saved_at", "a.saved_at IS NOT NULL", None),
+        List::History => ("read_at", "a.read_at IS NOT NULL", None),
     };
     tx.prepare(&format!(
         "SELECT a.id, a.url, a.title, a.teaser, s.name, a.published_at, a.read_at IS NOT NULL,
-                a.saved_at IS NOT NULL, a.{listed_at}, f.rating, f.note, s.id
+                a.saved_at IS NOT NULL, a.{listed_at}, f.rating, f.note, s.id,
+                s.removed_at IS NOT NULL
          FROM articles a JOIN sources s ON s.id = a.source_id LEFT JOIN feedback f ON f.article_id = a.id
-         WHERE {filter}
+         WHERE {filter} AND (?1 IS NULL OR s.id = ?1)
          ORDER BY a.{listed_at} DESC, a.published_at DESC, a.id DESC
          LIMIT ?2"
     ))?
@@ -275,6 +271,7 @@ pub fn articles(tx: &Transaction, list: List, limit: u32) -> rusqlite::Result<Ve
             rating: row.get(9)?,
             note: row.get(10)?,
             source_id: row.get(11)?,
+            source_removed: row.get(12)?,
         })
     })?
     .collect()

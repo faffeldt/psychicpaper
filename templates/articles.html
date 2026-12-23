@@ -3,7 +3,7 @@
 {% block title %}{{ title }}{% endblock %}
 
 {% block main %}
-<main data-list="{{ title }}">
+<main data-list="{{ path }}">
   <h1>{{ title }}</h1>
 
   {% if let List::Unread { source: selected } = list %}
@@ -22,8 +22,9 @@
     <h2>{{ day.name }}</h2>
     {% for item in day.articles %}
     {% let article = item.article %}
-    <article data-id="{{ article.id }}" data-source="{{ article.source_id }}" data-read="{{ article.read }}"
-      data-saved="{{ article.saved }}" data-rating="{% if let Some(rating) = article.rating %}{{ rating.key() }}{% endif %}">
+    <article data-id="{{ article.id }}" data-source="{{ article.source_id }}"
+      data-read="{{ article.read }}" data-saved="{{ article.saved }}"
+      data-rating="{% if let Some(rating) = article.rating %}{{ rating.key() }}{% endif %}">
       <h3 id="article-{{ article.id }}">
         <a href="{{ article.url }}" target="_blank" rel="noreferrer">{{ article.title }}</a>
       </h3>
@@ -31,11 +32,14 @@
       <p class="teaser">{{ teaser }}</p>
       {% endif %}
       <footer>
-        <p>{{ article.source }} · <time datetime="{{ item.published.at }}">{{ item.published.text }}</time></p>
+        <p>
+          {{ article.source }} ·
+          <time datetime="{{ item.published.at }}">{{ item.published.text }}</time>
+        </p>
         <div class="ratings" role="group" aria-label="Your feedback">
           {% for option in Rating::ALL %}
-          <button type="button" data-rate="{{ option.key() }}" aria-pressed="{{ article.rating.as_ref() == Some(option) }}"
-            aria-describedby="article-{{ article.id }}"
+          <button type="button" data-rate="{{ option.key() }}"
+            aria-pressed="{{ article.rating.as_ref() == Some(option) }}" aria-describedby="article-{{ article.id }}"
             {%- if option == Rating::WeakArticle %} title="Right topic, but a weak article"{% endif %}>
             {%- match option %}
             {%- when Rating::Interested %}Interested
@@ -46,12 +50,15 @@
           {% endfor %}
         </div>
         <div class="actions">
+          {% if !article.source_removed %}
           <button type="button" data-mark="read" aria-describedby="article-{{ article.id }}">
             <span class="off">Mark as read</span><span class="on">Mark as unread</span></button>
+          {% endif %}
           <button type="button" data-mark="saved" aria-describedby="article-{{ article.id }}">
             <span class="off">Save</span><span class="on">Unsave</span></button>
         </div>
-        <input class="note" data-note value="{{ article.note.as_deref().unwrap_or_default() }}" maxlength="200" autocomplete="off"
+        <input class="note" data-note value="{{ article.note.as_deref().unwrap_or_default() }}"
+          maxlength="200" autocomplete="off"
           placeholder="Why? (optional)" aria-label="Note" aria-describedby="article-{{ article.id }}">
       </footer>
     </article>

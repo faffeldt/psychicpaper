@@ -1,22 +1,16 @@
 "use strict";
 
 let undoable = [];
-let lastChange = Promise.resolve();
+let lastAction = Promise.resolve();
 
-/** Sends changes one after the other, so a quick second one can never be overtaken by the first. */
-function change(articles, fields) {
-  const ids = articles.map((article) => Number(article.dataset.id));
-  const send = async () => {
-    const response = await fetch("/articles", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ids, ...fields }),
-      keepalive: true,
-    });
-    if (response.status !== 204) throw new Error(`PATCH /articles answered ${response.status}`);
-  };
-  lastChange = lastChange.then(send, send);
-  return lastChange;
+async function change(articles, fields) {
+  const response = await fetch("/articles", {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ids: articles.map((article) => Number(article.dataset.id)), ...fields }),
+    keepalive: true,
+  });
+  if (response.status !== 204) throw new Error(`PATCH /articles answered ${response.status}`);
 }
 
 async function mark(articles, field, value) {
@@ -56,15 +50,19 @@ async function rate(article, rating) {
   }
 }
 
-async function attempt(action) {
+/** Runs actions one after the other, so each one starts from the result of the one before. */
+function attempt(action) {
   const message = document.querySelector("#message");
   message.textContent = "";
-  try {
-    message.textContent = (await action()) ?? "";
-  } catch (error) {
-    console.error(error);
-    message.textContent = "That change was not saved. Check the connection and try again.";
-  }
+  lastAction = lastAction.then(async () => {
+    try {
+      const hint = await action();
+      if (hint) message.textContent = hint;
+    } catch (error) {
+      console.error(error);
+      message.textContent = "That change was not saved. Check the connection and try again.";
+    }
+  });
 }
 
 document.addEventListener("click", (event) => {
@@ -85,3 +83,6 @@ document.addEventListener("change", (event) => {
   const article = event.target.closest("[data-note]")?.closest("article");
   if (article) attempt(() => rate(article, article.dataset.rating));
 });
+
+// Leaving the field stores a note, and leaving the page has to do the same.
+addEventListener("pagehide", () => document.activeElement?.blur());

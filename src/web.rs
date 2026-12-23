@@ -30,7 +30,7 @@ const SECURITY_POLICY: HeaderValue = HeaderValue::from_static(
 pub struct App {
     pub db: Db,
     pub timezone: TimeZone,
-    /// Asks the collector to check for due sources right away.
+    /// Asks the collector to check for due sources without waiting for its next round.
     pub wake: Arc<Notify>,
 }
 
@@ -454,8 +454,7 @@ async fn health(State(app): State<App>) -> (StatusCode, &'static str) {
 
 #[cfg(test)]
 mod tests {
-    use axum::body::Body;
-    use http_body_util::BodyExt;
+    use axum::body::{Body, to_bytes};
     use tower::ServiceExt;
 
     use super::*;
@@ -492,7 +491,7 @@ mod tests {
     async fn send(app: &App, request: Request) -> (StatusCode, String) {
         let response = router(app.clone()).oneshot(request).await.unwrap();
         let status = response.status();
-        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
         (status, String::from_utf8(body.to_vec()).unwrap())
     }
 
@@ -525,6 +524,7 @@ mod tests {
             teaser: None,
             source_id: GOLEM,
             source: String::new(),
+            source_removed: false,
             published_at: at("2026-12-21T22:59:00Z"),
             read: false,
             saved: false,
@@ -637,6 +637,18 @@ mod tests {
         let (status, _) = send(&app, request.body("rules=No+sports%0D%0AMore+Rust".into()).unwrap()).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(app.db.call(db::rules).await.unwrap(), "No sports\nMore Rust");
+    }
+
+    #[tokio::test]
+    async fn articles_of_removed_sources_cannot_be_marked_as_unread_and_vanish() {
+        let app = app();
+        collect(&app, GOLEM, &["First"]).await;
+        change(&app, r#"{"ids": [1], "read": true}"#, &[]).await;
+        assert!(page(&app, "/history").await.contains(r#"data-mark="read""#));
+
+        app.db.call(|tx| db::remove_source(tx, GOLEM, 1)).await.unwrap();
+        let history = page(&app, "/history").await;
+        assert!(history.contains("First") && !history.contains(r#"data-mark="read""#));
     }
 
     #[tokio::test]
