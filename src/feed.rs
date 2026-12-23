@@ -1,17 +1,21 @@
 //! Turns the bytes of a feed into articles.
 
+use std::cell::RefCell;
+
 use anyhow::{Context, Result};
 use feed_rs::{
     model::{Entry, Link, Text},
     parser,
 };
-use scraper::{Html, Node};
+use html5ever::tokenizer::{BufferQueue, Token, TokenSink, TokenSinkResult, Tokenizer, TokenizerOpts};
 use url::Url;
 
 use crate::db::NewArticle;
 
 const MAX_AGE: i64 = 14 * 24 * 60 * 60;
 const TEASER_LENGTH: usize = 300;
+/// Enough markup for a title or teaser, while a hostile feed cannot keep us busy.
+const MAX_TEXT_SIZE: usize = 10_000;
 const INLINE_TAGS: &[&str] = &[
     "a", "abbr", "b", "cite", "code", "del", "em", "font", "i", "ins", "kbd", "mark", "q", "s", "small", "span",
     "strong", "sub", "sup", "time", "u", "wbr",
@@ -40,29 +44,46 @@ fn article(entry: Entry, address: &Url, now: i64) -> Option<NewArticle> {
     if published_at < now - MAX_AGE {
         return None;
     }
-    let url = article_link(&entry.links, address)?;
     let id = entry.id.trim();
+    // RSS allows an item without a link, its ID is then the address of the article.
+    let url: String = article_link(&entry.links, address)
+        .or_else(|| Url::parse(id).ok().filter(|url| is_article_url(url, address)))?
+        .into();
+    let title = entry.title.as_ref().and_then(title);
+    let teaser = entry.summary.as_ref().and_then(teaser);
+    // RSS also allows an item without a title, as long as it has a description.
+    let (title, teaser) = match title {
+        Some(title) => (title, teaser),
+        None => (teaser?, None),
+    };
     Some(NewArticle {
         external_id: if id.is_empty() { url.clone() } else { id.into() },
-        title: title(&entry.title?)?,
-        teaser: entry.summary.and_then(|summary| teaser(&summary)),
-        published_at,
         url,
+        title,
+        teaser,
+        published_at,
     })
 }
 
-fn article_link(links: &[Link], address: &Url) -> Option<String> {
+fn article_link(links: &[Link], address: &Url) -> Option<Url> {
     links
         .iter()
-        // These lead back to the feed itself, whose address can contain a secret.
-        .filter(|link| !link.href.is_empty() && !link.href.starts_with('#'))
         .filter_map(|link| {
-            let url = address.join(&link.href).ok()?;
+            let url = address
+                .join(&link.href)
+                .ok()
+                .filter(|url| is_article_url(url, address))?;
             let is_article = link.target.is_none() && matches!(link.rel.as_deref(), None | Some("alternate"));
-            matches!(url.scheme(), "http" | "https").then_some((is_article, url))
+            Some((is_article, url))
         })
         .min_by_key(|(is_article, _)| !is_article)
-        .map(|(_, url)| url.into())
+        .map(|(_, url)| url)
+}
+
+/// The feed itself is not an article, and its address can contain a secret.
+fn is_article_url(url: &Url, address: &Url) -> bool {
+    let without_fragment = |url: &Url| url.as_str().split('#').next().map(String::from);
+    matches!(url.scheme(), "http" | "https") && without_fragment(url) != without_fragment(address)
 }
 
 fn title(text: &Text) -> Option<String> {
@@ -89,27 +110,36 @@ fn is_html(text: &Text) -> bool {
     text.content_type.as_str() != "text/plain"
 }
 
+/// Reads tags one by one instead of building a tree, which hostile markup can blow up to gigabytes.
 fn plain_text(content: &str, is_html: bool) -> String {
-    let html = if is_html {
-        Html::parse_fragment(content)
+    let content = &content[..content.floor_char_boundary(MAX_TEXT_SIZE)];
+    let input = BufferQueue::default();
+    input.push_back(if is_html {
+        content.into()
     } else {
-        Html::parse_fragment(&content.replace('<', "&lt;"))
-    };
-    let is_block = |node: &Node| {
-        node.as_element()
-            .is_some_and(|element| !INLINE_TAGS.contains(&element.name()))
-    };
-
-    let mut text = String::new();
-    for node in html.tree.root().descendants() {
-        if is_block(node.value()) || node.prev_sibling().is_some_and(|previous| is_block(previous.value())) {
-            text.push(' ');
-        }
-        if let Some(part) = node.value().as_text() {
-            text.push_str(part);
-        }
-    }
+        content.replace('<', "&lt;").into()
+    });
+    let tokenizer = Tokenizer::new(PlainText::default(), TokenizerOpts::default());
+    let _ = tokenizer.feed(&input);
+    tokenizer.end();
+    let text = tokenizer.sink.0.take();
     text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+#[derive(Default)]
+struct PlainText(RefCell<String>);
+
+impl TokenSink for PlainText {
+    type Handle = ();
+
+    fn process_token(&self, token: Token, _line: u64) -> TokenSinkResult<()> {
+        match token {
+            Token::CharacterTokens(part) => self.0.borrow_mut().push_str(&part),
+            Token::TagToken(tag) if !INLINE_TAGS.contains(&&*tag.name) => self.0.borrow_mut().push(' '),
+            _ => {}
+        }
+        TokenSinkResult::Continue
+    }
 }
 
 #[cfg(test)]
@@ -158,7 +188,8 @@ mod tests {
             <entry><title>Only link</title><link rel="related" href="/related"/></entry>
             <entry><title>Script</title><link href="javascript:alert(1)"/></entry>
             <entry><title>File</title><link href="file:///etc/passwd"/></entry>
-            <entry><title>The feed itself</title><link href=""/><link href="#1"/></entry>
+            <entry><title>The feed itself</title><link href=""/><link href="#1"/>
+                <link rel="self" href="https://example.com/blog/feed.xml?token=secret"/></entry>
             <entry><title>No link</title></entry>
             <entry><link href="/no-title"/></entry>"##,
         );
@@ -171,6 +202,19 @@ mod tests {
                 "https://example.com/related"
             ]
         );
+    }
+
+    #[test]
+    fn a_missing_link_or_title_is_filled_in() {
+        let articles = rss(
+            "<item><guid>https://a.test/1</guid><description>First post</description></item>
+             <item><guid>not-a-link</guid><title>Skipped</title></item>
+             <item><link>https://a.test/3</link></item>",
+        );
+        assert_eq!(articles.len(), 1);
+        assert_eq!(articles[0].url, "https://a.test/1");
+        assert_eq!(articles[0].title, "First post");
+        assert_eq!(articles[0].teaser, None);
     }
 
     #[test]
@@ -249,8 +293,10 @@ mod tests {
 
         let golem = atom(
             r#"<entry><title type="html">T</title><link rel="alternate" href="/a"/>
-            <summary type="html">Eine Prüfung. (&lt;a href=&quot;/ki/&quot;&gt;KI&lt;/a&gt;, &lt;a href=&quot;/x/&quot;&gt;X&lt;/a&gt;)
-            &lt;img src=&quot;https://cpx.golem.de/cpx.php?class=17&amp;amp;aid=1&quot; alt=&quot;&quot; /&gt;</summary></entry>"#,
+            <summary type="html">Eine Prüfung. (&lt;a href=&quot;/ki/&quot;&gt;KI&lt;/a&gt;,
+            &lt;a href=&quot;/x/&quot;&gt;X&lt;/a&gt;)
+            &lt;img src=&quot;https://cpx.golem.de/cpx.php?class=17&amp;amp;aid=1&quot;
+            alt=&quot;&quot; /&gt;</summary></entry>"#,
         );
         assert_eq!(golem[0].teaser.as_deref(), Some("Eine Prüfung. (KI, X)"));
     }
@@ -264,6 +310,14 @@ mod tests {
             Some(format!("{}…", "ü".repeat(296)))
         );
         assert_eq!(rss_teaser(&"ü".repeat(301)), Some(format!("{}…", "ü".repeat(299))));
+    }
+
+    #[test]
+    fn hostile_markup_is_read_quickly() {
+        let nested = "&lt;div&gt;".repeat(400_000);
+        let start = std::time::Instant::now();
+        assert_eq!(rss_teaser(&nested), None);
+        assert!(start.elapsed() < std::time::Duration::from_secs(5));
     }
 
     #[test]

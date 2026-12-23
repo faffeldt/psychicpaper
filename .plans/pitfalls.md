@@ -26,6 +26,9 @@ We did not run any of them.
 
 **From building the collector**
 
+- Turning feed HTML into a tree is dangerous: a 48 KB teaser used up gigabytes and crashed the service on every start.
+  Cut the text first, then read it tag by tag.
+- Doubling the normal interval after a failure is too slow: starting without network cost 4 hours of news.
 - feed-rs rejects a whole Atom feed when one entry has an empty summary.
 - feed-rs unescapes Atom titles twice, so a title that mentions `<dialog>` looks like it contains markup.
 - reqwest sends the feed address as `Referer` when it is redirected, which can pass a secret on. We switched that off.
