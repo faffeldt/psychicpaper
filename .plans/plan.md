@@ -29,7 +29,8 @@ Without that data, the page falls back to newest first.
 
 **Goal:** replace visiting six sites by hand.
 
-- Collect on a schedule (default: every 2 hours), with longer pauses for failing sources
+- Collect on a schedule (default: every 2 hours)
+- Retry a failing source after 5 minutes, then double the pause each time, up to once a day
 - Daily page: unread articles by day, newest first, filter per source with unread counts
 - Mark as read (one, or all shown), undo, history
 - Save, and a saved page
@@ -42,8 +43,8 @@ Without that data, the page falls back to newest first.
 - Reading and saving works on desktop and phone.
 - A restart loses nothing, and one broken source does not affect the others.
 
-**Known limit:** a feed that breaks the Atom standard, for example with an empty summary, is rejected as a whole.
-It then shows up as failing on the sources page.
+**Known limit:** the feed-rs library rejects a whole Atom feed when one entry has an empty summary.
+The source then shows up as failing. None of the six sources does this today.
 
 **Sources**
 
@@ -120,6 +121,7 @@ Decision models return a judgement rather than text, so they could not supply a 
 
 | Question | Needed by | Leaning |
 |---|---|---|
+| Accept only known host names, against DNS rebinding? Needs one more setting. | Any time | Decide with Felix |
 | Does AI run inside the service or as a second container? | Phase 3 | Inside, switched off by default |
 | How do the Claude and Codex programs get into the container? | Phase 3 | A second, larger image variant |
 | Which provider for which action? | Phase 3 to 5 | Decide with the test set |

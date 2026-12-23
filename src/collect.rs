@@ -11,10 +11,11 @@ use crate::{
 };
 
 const CHECK_EVERY: Duration = Duration::from_secs(30);
+const FIRST_PAUSE: i64 = 5 * 60;
 const MAX_PAUSE: i64 = 24 * 60 * 60;
 const MAX_FEED_SIZE: usize = 10 * 1024 * 1024;
 
-/// Collects due sources until the process ends. `wake` asks for a check right away.
+/// Collects due sources until the process ends. `wake` asks for a check as soon as the current one is done.
 pub async fn run(db: Db, interval: Duration, wake: Arc<Notify>) -> Result<()> {
     let client = client()?;
     loop {
@@ -54,7 +55,7 @@ async fn collect(db: Db, client: Client, source: DueSource, interval: Duration, 
     } = source;
     let stored = async {
         let articles = fetch(&client, &url, now).await?;
-        let next = next_fetch(now, interval, 0);
+        let next = now + interval.as_secs() as i64;
         db.call(move |tx| db::record_success(tx, id, &articles, now, next))
             .await
             .context("cannot store the articles")
@@ -66,16 +67,16 @@ async fn collect(db: Db, client: Client, source: DueSource, interval: Duration, 
 
     tracing::warn!("{name}: {error:#}");
     let message = error.to_string();
-    let next = next_fetch(now, interval, failures.saturating_add(1));
+    let next = now + pause_after(failures, interval);
     if let Err(error) = db.call(move |tx| db::record_failure(tx, id, &message, next)).await {
         tracing::error!("{name}: cannot store the failure: {error:#}");
     }
 }
 
-fn next_fetch(now: i64, interval: Duration, failures: u32) -> i64 {
-    let interval = interval.as_secs() as i64;
-    let pause = interval.saturating_mul(2_i64.saturating_pow(failures));
-    now + pause.min(interval.max(MAX_PAUSE))
+/// Starts short, so a network that is down for a moment does not cost hours of news.
+fn pause_after(earlier_failures: u32, interval: Duration) -> i64 {
+    let pause = FIRST_PAUSE.saturating_mul(2_i64.saturating_pow(earlier_failures));
+    pause.min(MAX_PAUSE.max(interval.as_secs() as i64))
 }
 
 async fn fetch(client: &Client, url: &str, now: i64) -> Result<Vec<NewArticle>> {
@@ -120,7 +121,8 @@ mod tests {
     use crate::db::{List, Source};
 
     const FEED: &str = "<rss><channel><item><title>News</title><link>/news</link></item></channel></rss>";
-    const HOUR: i64 = 60 * 60;
+    const MINUTE: i64 = 60;
+    const HOUR: i64 = 60 * MINUTE;
     const INTERVAL: Duration = Duration::from_secs(HOUR as u64);
 
     async fn serve(router: Router) -> String {
@@ -168,10 +170,10 @@ mod tests {
         let client = client().unwrap();
 
         for (now, expected_requests, next_fetch_at) in [
-            (0, 1, 2 * HOUR),
-            (2 * HOUR - 1, 1, 2 * HOUR),
-            (2 * HOUR, 2, 6 * HOUR),
-            (6 * HOUR - 1, 2, 6 * HOUR),
+            (0, 1, 5 * MINUTE),
+            (5 * MINUTE - 1, 1, 5 * MINUTE),
+            (5 * MINUTE, 2, 15 * MINUTE),
+            (15 * MINUTE - 1, 2, 15 * MINUTE),
         ] {
             collect_due(&db, &client, INTERVAL, now).await.unwrap();
             assert_eq!(requests.load(Ordering::Relaxed), expected_requests, "at {now}");
@@ -182,7 +184,7 @@ mod tests {
 
         let good = source(&db, "Good").await;
         assert_eq!((good.last_error, good.unread), (None, 1));
-        assert_eq!(good.next_fetch_at, 6 * HOUR - 1 + HOUR);
+        assert_eq!(good.next_fetch_at, HOUR);
         let articles = db
             .call(|tx| db::articles(tx, List::Unread { source: None }, 10))
             .await
@@ -209,6 +211,26 @@ mod tests {
         tokio::select! {
             _ = collect_due(&db, &client, INTERVAL, 0) => panic!("the silent source answered"),
             result = timeout(Duration::from_secs(10), good_is_stored) => result.unwrap(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_new_source_does_not_wait_for_the_next_check() {
+        let site = serve(Router::new().route("/good", get(|| async { FEED }))).await;
+        let db = db_with(&[]).await;
+        let wake = Arc::new(Notify::new());
+        let add_and_wait = async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            let url = format!("{site}/good");
+            db.call(move |tx| db::add_source(tx, "Good", &url)).await.unwrap();
+            wake.notify_one();
+            while source(&db, "Good").await.unread == 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        tokio::select! {
+            _ = run(db.clone(), INTERVAL, wake.clone()) => panic!("the collector stopped"),
+            result = timeout(CHECK_EVERY / 3, add_and_wait) => result.unwrap(),
         }
     }
 
@@ -242,9 +264,9 @@ mod tests {
 
     #[test]
     fn pauses_are_capped() {
-        assert_eq!(next_fetch(100, INTERVAL, 4), 100 + 16 * HOUR);
-        assert_eq!(next_fetch(100, INTERVAL, 5), 100 + 24 * HOUR);
-        assert_eq!(next_fetch(100, INTERVAL, u32::MAX), 100 + 24 * HOUR);
-        assert_eq!(next_fetch(100, 48 * INTERVAL, 3), 100 + 48 * HOUR);
+        assert_eq!(pause_after(8, INTERVAL), 1280 * MINUTE);
+        assert_eq!(pause_after(9, INTERVAL), 24 * HOUR);
+        assert_eq!(pause_after(u32::MAX, INTERVAL), 24 * HOUR);
+        assert_eq!(pause_after(u32::MAX, 48 * INTERVAL), 48 * HOUR);
     }
 }
