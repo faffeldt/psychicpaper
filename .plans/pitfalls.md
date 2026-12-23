@@ -24,6 +24,12 @@ We did not run any of them.
 - Hacker News sends "Comments" as its only teaser, so drop teasers without content.
 - Anthropic has no official feed that we could find. The community feed can break without notice.
 
+**From building the collector**
+
+- feed-rs rejects a whole Atom feed when one entry has an empty summary.
+- feed-rs unescapes Atom titles twice, so a title that mentions `<dialog>` looks like it contains markup.
+- reqwest sends the feed address as `Referer` when it is redirected, which can pass a secret on. We switched that off.
+
 ## Storage and hosting
 
 | Pitfall | Seen in | Our rule |

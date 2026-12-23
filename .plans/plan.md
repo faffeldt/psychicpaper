@@ -2,7 +2,8 @@
 
 Five phases, each useful on its own.
 Phases 1 and 2 need no AI.
-Status: planning, nothing built yet.
+Status: phases 1 and 2 are built, their "done when" needs a few days of real use.
+Phase 3 is next, it waits for the ratings.
 
 ## Decided
 
@@ -40,6 +41,9 @@ Without that data, the page falls back to newest first.
 - All six sources collect for a few days without help.
 - Reading and saving works on desktop and phone.
 - A restart loses nothing, and one broken source does not affect the others.
+
+**Known limit:** a feed that breaks the Atom standard, for example with an empty summary, is rejected as a whole.
+It then shows up as failing on the sources page.
 
 **Sources**
 
