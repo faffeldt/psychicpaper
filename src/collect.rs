@@ -1,11 +1,250 @@
 use std::{sync::Arc, time::Duration};
 
-use anyhow::Result;
-use tokio::sync::Notify;
+use anyhow::{Context, Result, anyhow, ensure};
+use jiff::Timestamp;
+use reqwest::Client;
+use tokio::{sync::Notify, task::JoinSet, time::timeout};
 
-use crate::db::Db;
+use crate::{
+    db::{self, Db, DueSource, NewArticle},
+    feed,
+};
+
+const CHECK_EVERY: Duration = Duration::from_secs(30);
+const MAX_PAUSE: i64 = 24 * 60 * 60;
+const MAX_FEED_SIZE: usize = 10 * 1024 * 1024;
 
 /// Collects due sources until the process ends. `wake` asks for a check right away.
-pub async fn run(_db: Db, _interval: Duration, _wake: Arc<Notify>) -> Result<()> {
-    std::future::pending().await
+pub async fn run(db: Db, interval: Duration, wake: Arc<Notify>) -> Result<()> {
+    let client = client()?;
+    loop {
+        if let Err(error) = collect_due(&db, &client, interval, Timestamp::now().as_second()).await {
+            tracing::error!("cannot look up due sources: {error:#}");
+        }
+        let _ = timeout(CHECK_EVERY, wake.notified()).await;
+    }
+}
+
+fn client() -> Result<Client> {
+    Client::builder()
+        .user_agent(concat!("psychicpaper/", env!("CARGO_PKG_VERSION")))
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(30))
+        // A redirect must not pass a secret in the feed address on to another site.
+        .referer(false)
+        .build()
+        .context("cannot create the HTTP client")
+}
+
+async fn collect_due(db: &Db, client: &Client, interval: Duration, now: i64) -> Result<()> {
+    let mut tasks = JoinSet::new();
+    for source in db.call(move |tx| db::due_sources(tx, now)).await? {
+        tasks.spawn(collect(db.clone(), client.clone(), source, interval, now));
+    }
+    while tasks.join_next().await.is_some() {}
+    Ok(())
+}
+
+async fn collect(db: Db, client: Client, source: DueSource, interval: Duration, now: i64) {
+    let DueSource {
+        id,
+        name,
+        url,
+        failures,
+    } = source;
+    let stored = async {
+        let articles = fetch(&client, &url, now).await?;
+        let next = next_fetch(now, interval, 0);
+        db.call(move |tx| db::record_success(tx, id, &articles, now, next))
+            .await
+            .context("cannot store the articles")
+    };
+    let error = match stored.await {
+        Ok(new) => return tracing::info!("{name}: {new} new articles"),
+        Err(error) => error,
+    };
+
+    tracing::warn!("{name}: {error:#}");
+    let message = error.to_string();
+    let next = next_fetch(now, interval, failures.saturating_add(1));
+    if let Err(error) = db.call(move |tx| db::record_failure(tx, id, &message, next)).await {
+        tracing::error!("{name}: cannot store the failure: {error:#}");
+    }
+}
+
+fn next_fetch(now: i64, interval: Duration, failures: u32) -> i64 {
+    let interval = interval.as_secs() as i64;
+    let pause = interval.saturating_mul(2_i64.saturating_pow(failures));
+    now + pause.min(interval.max(MAX_PAUSE))
+}
+
+async fn fetch(client: &Client, url: &str, now: i64) -> Result<Vec<NewArticle>> {
+    let mut response = client.get(url).send().await.map_err(explain)?;
+    ensure!(response.status().is_success(), "HTTP {}", response.status());
+
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(explain)? {
+        ensure!(
+            body.len() + chunk.len() <= MAX_FEED_SIZE,
+            "the feed is larger than 10 MB"
+        );
+        body.extend_from_slice(&chunk);
+    }
+
+    let address = response.url().clone();
+    tokio::task::spawn_blocking(move || feed::parse(&body, &address, now))
+        .await
+        .context("reading the feed failed unexpectedly")?
+}
+
+/// Names the cause in words that can be shown and logged, without the address.
+fn explain(error: reqwest::Error) -> anyhow::Error {
+    if error.is_timeout() {
+        return anyhow!("the site took too long to answer");
+    }
+    let error = anyhow::Error::from(error.without_url());
+    anyhow!("cannot load the feed: {}", error.root_cause())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        path::Path,
+        sync::atomic::{AtomicU32, Ordering},
+    };
+
+    use axum::{Router, http::StatusCode, response::Redirect, routing::get};
+    use tokio::net::TcpListener;
+
+    use super::*;
+    use crate::db::{List, Source};
+
+    const FEED: &str = "<rss><channel><item><title>News</title><link>/news</link></item></channel></rss>";
+    const HOUR: i64 = 60 * 60;
+    const INTERVAL: Duration = Duration::from_secs(HOUR as u64);
+
+    async fn serve(router: Router) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, router).await });
+        format!("http://{address}")
+    }
+
+    async fn db_with(sources: &[(&str, String)]) -> Db {
+        let db = Db::open(Path::new(":memory:")).unwrap();
+        let sources: Vec<_> = sources
+            .iter()
+            .map(|(name, url)| (name.to_string(), url.clone()))
+            .collect();
+        db.call(move |tx| {
+            tx.execute("DELETE FROM sources", [])?;
+            sources.iter().try_for_each(|(name, url)| db::add_source(tx, name, url))
+        })
+        .await
+        .unwrap();
+        db
+    }
+
+    async fn source(db: &Db, name: &str) -> Source {
+        let sources = db.call(db::sources).await.unwrap();
+        sources.into_iter().find(|source| source.name == name).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_broken_source_pauses_longer_each_time_and_leaves_the_others_alone() {
+        let requests = Arc::new(AtomicU32::new(0));
+        let counter = requests.clone();
+        let broken = move || async move {
+            counter.fetch_add(1, Ordering::Relaxed);
+            StatusCode::NOT_FOUND
+        };
+        let site = serve(
+            Router::new()
+                .route("/broken", get(broken))
+                .route("/good", get(|| async { FEED })),
+        )
+        .await;
+        let db = db_with(&[("Broken", format!("{site}/broken")), ("Good", format!("{site}/good"))]).await;
+        let client = client().unwrap();
+
+        for (now, expected_requests, next_fetch_at) in [
+            (0, 1, 2 * HOUR),
+            (2 * HOUR - 1, 1, 2 * HOUR),
+            (2 * HOUR, 2, 6 * HOUR),
+            (6 * HOUR - 1, 2, 6 * HOUR),
+        ] {
+            collect_due(&db, &client, INTERVAL, now).await.unwrap();
+            assert_eq!(requests.load(Ordering::Relaxed), expected_requests, "at {now}");
+            let broken = source(&db, "Broken").await;
+            assert_eq!(broken.next_fetch_at, next_fetch_at);
+            assert_eq!(broken.last_error.as_deref(), Some("HTTP 404 Not Found"));
+        }
+
+        let good = source(&db, "Good").await;
+        assert_eq!((good.last_error, good.unread), (None, 1));
+        assert_eq!(good.next_fetch_at, 6 * HOUR - 1 + HOUR);
+        let articles = db
+            .call(|tx| db::articles(tx, List::Unread { source: None }, 10))
+            .await
+            .unwrap();
+        assert_eq!(articles[0].url, format!("{site}/news"));
+    }
+
+    #[tokio::test]
+    async fn a_silent_source_does_not_delay_the_others() {
+        let site = serve(
+            Router::new()
+                .route("/silent", get(std::future::pending::<()>))
+                .route("/good", get(|| async { FEED })),
+        )
+        .await;
+        let db = db_with(&[("Silent", format!("{site}/silent")), ("Good", format!("{site}/good"))]).await;
+        let client = client().unwrap();
+
+        let good_is_stored = async {
+            while source(&db, "Good").await.unread == 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        tokio::select! {
+            _ = collect_due(&db, &client, INTERVAL, 0) => panic!("the silent source answered"),
+            result = timeout(Duration::from_secs(10), good_is_stored) => result.unwrap(),
+        }
+    }
+
+    #[tokio::test]
+    async fn errors_name_the_cause_but_never_the_address() {
+        let too_large = || async { vec![b' '; MAX_FEED_SIZE + 1] };
+        let site = serve(
+            Router::new()
+                .route("/page", get(|| async { "<html></html>" }))
+                .route("/large", get(too_large))
+                .route("/loop", get(|| async { Redirect::to("/loop?token=secret") }))
+                .route("/ftp", get(|| async { Redirect::to("ftp://127.0.0.1/?token=secret") })),
+        )
+        .await;
+        let client = client().unwrap();
+        for (address, expected) in [
+            (format!("{site}/page"), "not a valid feed"),
+            (format!("{site}/large"), "the feed is larger than 10 MB"),
+            (format!("{site}/loop"), "too many redirects"),
+            (format!("{site}/ftp"), "URL scheme is not allowed"),
+            ("http://127.0.0.1:1/feed".into(), "Connection refused"),
+            ("no-address".into(), "relative URL without a base"),
+        ] {
+            let db = db_with(&[("Broken", format!("{address}?token=secret"))]).await;
+            collect_due(&db, &client, INTERVAL, 0).await.unwrap();
+            let error = source(&db, "Broken").await.last_error.unwrap();
+            assert!(error.contains(expected), "{error}");
+            assert!(!error.contains("secret"), "{error}");
+        }
+    }
+
+    #[test]
+    fn pauses_are_capped() {
+        assert_eq!(next_fetch(100, INTERVAL, 4), 100 + 16 * HOUR);
+        assert_eq!(next_fetch(100, INTERVAL, 5), 100 + 24 * HOUR);
+        assert_eq!(next_fetch(100, INTERVAL, u32::MAX), 100 + 24 * HOUR);
+        assert_eq!(next_fetch(100, 48 * INTERVAL, 3), 100 + 48 * HOUR);
+    }
 }

@@ -1,6 +1,7 @@
 mod collect;
 mod config;
 mod db;
+mod feed;
 mod web;
 
 use std::{
