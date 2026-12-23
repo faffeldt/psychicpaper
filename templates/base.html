@@ -15,6 +15,7 @@
       <a href="/"{% if path == "/" %} aria-current="page"{% endif %}>Unread</a>
       <a href="/saved"{% if path == "/saved" %} aria-current="page"{% endif %}>Saved</a>
       <a href="/history"{% if path == "/history" %} aria-current="page"{% endif %}>History</a>
+      <a href="/rules"{% if path == "/rules" %} aria-current="page"{% endif %}>Rules</a>
       <a href="/sources"{% if path == "/sources" %} aria-current="page"{% endif %}>Sources
         {%- if failing > 0 %} <span class="failing">{{ failing }} failing</span>{% endif %}</a>
     </nav>

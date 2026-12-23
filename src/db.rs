@@ -7,9 +7,16 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use rusqlite::{Connection, Transaction, TransactionBehavior, params};
+use rusqlite::{
+    Connection, Transaction, TransactionBehavior, params,
+    types::{FromSql, FromSqlError, FromSqlResult, ValueRef},
+};
+use serde::Deserialize;
 
-const MIGRATIONS: &[&str] = &[include_str!("migrations/1_feed.sql")];
+const MIGRATIONS: &[&str] = &[
+    include_str!("migrations/1_feed.sql"),
+    include_str!("migrations/2_feedback.sql"),
+];
 
 /// One shared connection, so the service can never lock itself out of its own database.
 #[derive(Clone)]
@@ -83,15 +90,54 @@ pub struct NewArticle {
     pub published_at: i64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Rating {
+    Interested,
+    WeakArticle,
+    NotInterested,
+}
+
+impl Rating {
+    pub const ALL: [Self; 3] = [Self::Interested, Self::WeakArticle, Self::NotInterested];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Interested => "interested",
+            Self::WeakArticle => "weak_article",
+            Self::NotInterested => "not_interested",
+        }
+    }
+}
+
+impl FromSql for Rating {
+    fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
+        let key = value.as_str()?;
+        Self::ALL
+            .into_iter()
+            .find(|rating| rating.key() == key)
+            .ok_or(FromSqlError::InvalidType)
+    }
+}
+
+#[derive(Deserialize)]
+pub struct Feedback {
+    pub rating: Rating,
+    pub note: Option<String>,
+}
+
 pub struct Article {
     pub id: i64,
     pub url: String,
     pub title: String,
     pub teaser: Option<String>,
+    pub source_id: i64,
     pub source: String,
     pub published_at: i64,
     pub read: bool,
     pub saved: bool,
+    pub rating: Option<Rating>,
+    pub note: Option<String>,
     /// The time this list is sorted by: published, saved or read.
     pub listed_at: i64,
 }
@@ -209,8 +255,8 @@ pub fn articles(tx: &Transaction, list: List, limit: u32) -> rusqlite::Result<Ve
     };
     tx.prepare(&format!(
         "SELECT a.id, a.url, a.title, a.teaser, s.name, a.published_at, a.read_at IS NOT NULL,
-                a.saved_at IS NOT NULL, a.{listed_at}
-         FROM articles a JOIN sources s ON s.id = a.source_id
+                a.saved_at IS NOT NULL, a.{listed_at}, f.rating, f.note, s.id
+         FROM articles a JOIN sources s ON s.id = a.source_id LEFT JOIN feedback f ON f.article_id = a.id
          WHERE {filter}
          ORDER BY a.{listed_at} DESC, a.published_at DESC, a.id DESC
          LIMIT ?2"
@@ -226,6 +272,9 @@ pub fn articles(tx: &Transaction, list: List, limit: u32) -> rusqlite::Result<Ve
             read: row.get(6)?,
             saved: row.get(7)?,
             listed_at: row.get(8)?,
+            rating: row.get(9)?,
+            note: row.get(10)?,
+            source_id: row.get(11)?,
         })
     })?
     .collect()
@@ -246,6 +295,35 @@ fn set_mark(tx: &Transaction, column: &str, articles: &[i64], on: bool, now: i64
     for id in articles {
         update.execute(params![id, on, now])?;
     }
+    Ok(())
+}
+
+/// `None` takes the feedback back, including its note.
+pub fn set_feedback(tx: &Transaction, articles: &[i64], feedback: Option<&Feedback>, now: i64) -> rusqlite::Result<()> {
+    for id in articles {
+        match feedback {
+            Some(Feedback { rating, note }) => tx.execute(
+                "INSERT INTO feedback (article_id, rating, note, rated_at) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT (article_id) DO UPDATE SET
+                     rating = excluded.rating, note = excluded.note, rated_at = excluded.rated_at",
+                params![id, rating.key(), note, now],
+            )?,
+            None => tx.execute("DELETE FROM feedback WHERE article_id = ?1", [id])?,
+        };
+    }
+    Ok(())
+}
+
+pub fn rated_count(tx: &Transaction) -> rusqlite::Result<u32> {
+    tx.query_row("SELECT count(*) FROM feedback", [], |row| row.get(0))
+}
+
+pub fn rules(tx: &Transaction) -> rusqlite::Result<String> {
+    tx.query_row("SELECT text FROM rules", [], |row| row.get(0))
+}
+
+pub fn set_rules(tx: &Transaction, text: &str) -> rusqlite::Result<()> {
+    tx.execute("UPDATE rules SET text = ?1", [text])?;
     Ok(())
 }
 
@@ -325,6 +403,30 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(titles(&db, UNREAD).await, ["New", "Old"]);
+    }
+
+    #[tokio::test]
+    async fn feedback_can_be_changed_and_taken_back() {
+        let db = db_with_two_articles().await;
+        let rate = async |feedback: Option<Feedback>| {
+            db.call(move |tx| {
+                set_feedback(tx, &[1], feedback.as_ref(), 110)?;
+                let article = articles(tx, UNREAD, 100)?.pop().unwrap();
+                Ok((rated_count(tx)?, article.rating, article.note))
+            })
+            .await
+            .unwrap()
+        };
+
+        for rating in Rating::ALL {
+            let note = Some("why".to_string());
+            let feedback = Feedback {
+                rating,
+                note: note.clone(),
+            };
+            assert_eq!(rate(Some(feedback)).await, (1, Some(rating), note));
+        }
+        assert_eq!(rate(None).await, (0, None, None));
     }
 
     #[tokio::test]

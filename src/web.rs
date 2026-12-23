@@ -18,7 +18,7 @@ use serde::Deserialize;
 use tokio::sync::Notify;
 use url::Url;
 
-use crate::db::{self, Article, Db, List, Source};
+use crate::db::{self, Article, Db, Feedback, List, Rating, Source};
 
 const PAGE_SIZE: u32 = 200;
 const SECURITY_POLICY: HeaderValue = HeaderValue::from_static(
@@ -46,6 +46,7 @@ pub fn router(app: App) -> Router {
         .route("/saved", get(saved))
         .route("/history", get(history))
         .route("/articles", patch(change_articles))
+        .route("/rules", get(rules).post(save_rules))
         .route("/sources", get(sources).post(add_source))
         .route("/sources/{id}/remove", post(remove_source))
         .route("/assets/style.css", get(style))
@@ -270,6 +271,7 @@ struct Change {
 enum Mark {
     Read(bool),
     Saved(bool),
+    Feedback(Option<Feedback>),
 }
 
 async fn change_articles(State(app): State<App>, Json(change): Json<Change>) -> Result<StatusCode, Failure> {
@@ -278,9 +280,51 @@ async fn change_articles(State(app): State<App>, Json(change): Json<Change>) -> 
         .call(move |tx| match change.mark {
             Mark::Read(read) => db::set_read(tx, &change.ids, read, now),
             Mark::Saved(saved) => db::set_saved(tx, &change.ids, saved, now),
+            Mark::Feedback(feedback) => db::set_feedback(tx, &change.ids, feedback.as_ref(), now),
         })
         .await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Template)]
+#[template(path = "rules.html")]
+struct RulesPage {
+    path: &'static str,
+    failing: usize,
+    rules: String,
+    rated: u32,
+    saved: bool,
+}
+
+#[derive(Deserialize)]
+struct RulesForm {
+    rules: String,
+}
+
+async fn rules(State(app): State<App>) -> Result<Html<String>, Failure> {
+    rules_page(&app, false).await
+}
+
+async fn save_rules(State(app): State<App>, Form(form): Form<RulesForm>) -> Result<Html<String>, Failure> {
+    // Browsers send line breaks in forms as CRLF.
+    let rules = form.rules.replace("\r\n", "\n");
+    app.db.call(move |tx| db::set_rules(tx, &rules)).await?;
+    rules_page(&app, true).await
+}
+
+async fn rules_page(app: &App, saved: bool) -> Result<Html<String>, Failure> {
+    let (sources, rules, rated) = app
+        .db
+        .call(|tx| Ok((db::sources(tx)?, db::rules(tx)?, db::rated_count(tx)?)))
+        .await?;
+    let page = RulesPage {
+        path: "/rules",
+        failing: failing(&sources),
+        rules,
+        rated,
+        saved,
+    };
+    Ok(Html(page.render()?))
 }
 
 #[derive(Template)]
@@ -479,10 +523,13 @@ mod tests {
             url: String::new(),
             title: String::new(),
             teaser: None,
+            source_id: GOLEM,
             source: String::new(),
             published_at: at("2026-12-21T22:59:00Z"),
             read: false,
             saved: false,
+            rating: None,
+            note: None,
             listed_at,
         };
         let listed = [
@@ -526,7 +573,7 @@ mod tests {
         let all = page(&app, "/").await;
         assert!(all.contains("Rust 2.0") && all.contains("Neue CPU"));
         assert!(all.contains("<span data-unread>3</span>"));
-        assert!(all.contains(r#"<span data-unread="Golem">2</span>"#));
+        assert!(all.contains(r#"<span data-unread="4">2</span>"#));
 
         let golem = page(&app, "/?source=4").await;
         assert!(!golem.contains("Rust 2.0") && golem.contains("Neue CPU"));
@@ -558,6 +605,38 @@ mod tests {
         assert_eq!(titles("/").await, [false, true]);
         assert_eq!(titles("/history").await, [true, false]);
         assert_eq!(titles("/saved").await, [true, false]);
+    }
+
+    #[tokio::test]
+    async fn feedback_is_shown_until_it_is_taken_back() {
+        let app = app();
+        collect(&app, GOLEM, &["First"]).await;
+        let rate = async |json| {
+            assert_eq!(change(&app, json, &[]).await, StatusCode::NO_CONTENT);
+            page(&app, "/").await
+        };
+
+        let rated = rate(r#"{"ids": [1], "feedback": {"rating": "weak_article", "note": "Only a teaser"}}"#).await;
+        assert!(rated.contains(r#"data-rating="weak_article""#) && rated.contains(r#"value="Only a teaser""#));
+        assert!(page(&app, "/rules").await.contains("1 article rated"));
+
+        let unrated = rate(r#"{"ids": [1], "feedback": null}"#).await;
+        assert!(unrated.contains(r#"data-rating="""#) && !unrated.contains("Only a teaser"));
+    }
+
+    #[tokio::test]
+    async fn rules_start_with_the_vision_and_can_be_rewritten() {
+        let app = app();
+        assert!(
+            page(&app, "/rules")
+                .await
+                .contains("Likes: tech, IT, AI and science news.")
+        );
+
+        let request = Request::post("/rules").header(CONTENT_TYPE, "application/x-www-form-urlencoded");
+        let (status, _) = send(&app, request.body("rules=No+sports%0D%0AMore+Rust".into()).unwrap()).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(app.db.call(db::rules).await.unwrap(), "No sports\nMore Rust");
     }
 
     #[tokio::test]
