@@ -34,7 +34,8 @@ impl Config {
                 .into(),
             interval: Duration::from_secs(u64::from(minutes) * 60),
             timezone: match var("TZ") {
-                Some(name) => TimeZone::get(&name).context("TZ must be a time zone such as Europe/Berlin")?,
+                Some(name) => TimeZone::try_system_with_tz_env(Some(name.as_bytes()))
+                    .context("TZ must be a time zone such as Europe/Berlin")?,
                 None => TimeZone::system(),
             },
         })

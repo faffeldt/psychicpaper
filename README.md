@@ -26,7 +26,7 @@ There is no login, so keep it on a private network.
 |---|---|---|
 | `PSYCHICPAPER_LISTEN` | `127.0.0.1:8080`, in the container `0.0.0.0:8080` | Address and port to listen on |
 | `PSYCHICPAPER_DB` | `psychicpaper.db`, in the container `/data/psychicpaper.db` | SQLite file, created on first start |
-| `PSYCHICPAPER_INTERVAL_MINUTES` | `120` | Time between two checks of a source |
+| `PSYCHICPAPER_INTERVAL_MINUTES` | `120` | Time between two checks of a source, a change applies after its next check |
 | `TZ` | system time zone, in the container UTC | Decides where a day starts |
 
 `GET /health` answers 200 while the database works.

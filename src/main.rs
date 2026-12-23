@@ -7,6 +7,7 @@ mod web;
 use std::{
     io::{IsTerminal, stdout},
     sync::Arc,
+    time::Duration,
 };
 
 use anyhow::{Context, Result};
@@ -14,7 +15,10 @@ use tokio::{
     net::TcpListener,
     signal::unix::{SignalKind, signal},
     sync::Notify,
+    time::sleep,
 };
+
+const SHUTDOWN_LIMIT: Duration = Duration::from_secs(5);
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -31,20 +35,26 @@ async fn main() -> Result<()> {
     let listener = TcpListener::bind(config.listen)
         .await
         .with_context(|| format!("cannot listen on {}", config.listen))?;
-    let mut terminate = signal(SignalKind::terminate())?;
-    let mut interrupt = signal(SignalKind::interrupt())?;
-    let shutdown = async move {
-        tokio::select! {
-            _ = terminate.recv() => {}
-            _ = interrupt.recv() => {}
-        }
-        tracing::info!("shutting down");
-    };
+    let shutdown = shutdown_requested()?;
+    let too_late = shutdown_requested()?;
 
     tracing::info!("listening on http://{}", config.listen);
     tokio::select! {
         result = axum::serve(listener, web::router(app)).with_graceful_shutdown(shutdown) => result?,
         result = collect::run(db, config.interval, wake) => result?,
+        // One stuck connection must not keep the service from stopping.
+        () = async { too_late.await; sleep(SHUTDOWN_LIMIT).await } => tracing::warn!("stopped with open connections"),
     }
     Ok(())
+}
+
+fn shutdown_requested() -> Result<impl Future<Output = ()> + Send + 'static> {
+    let mut terminate = signal(SignalKind::terminate())?;
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    Ok(async move {
+        tokio::select! {
+            _ = terminate.recv() => {}
+            _ = interrupt.recv() => {}
+        }
+    })
 }

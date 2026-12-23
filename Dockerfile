@@ -14,5 +14,5 @@ USER psychicpaper
 ENV PSYCHICPAPER_LISTEN=0.0.0.0:8080 PSYCHICPAPER_DB=/data/psychicpaper.db
 VOLUME /data
 EXPOSE 8080
-HEALTHCHECK CMD wget -qO /dev/null http://127.0.0.1:8080/health
+HEALTHCHECK CMD wget -qO /dev/null "http://127.0.0.1:${PSYCHICPAPER_LISTEN##*:}/health"
 CMD ["psychicpaper"]
