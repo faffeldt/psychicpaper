@@ -16,7 +16,8 @@ It runs on my own server, learns what I like, and always sends me to the origina
 3. Opens the original article when I click a title.
 4. Lets me mark articles as read, and save them for later or forever.
 5. Lets me steer it: interested, right topic but weak article, not interested.
-6. Later: ranks, groups and learns with AI.
+6. Ranks and groups the articles with AI, and lets me steer it all by talking to an agent.
+7. Later: writes a profile of what I like.
 
 ## Principles
 
@@ -28,7 +29,7 @@ It runs on my own server, learns what I like, and always sends me to the origina
   My written rules always win over what the AI has learned.
   Every learned change is visible and can be undone.
 - **Any AI, per action.**
-  Scoring, clustering and the weekly profile each choose their own provider and model.
+  Scoring, the agent and the weekly profile each choose their own model.
   Subscriptions (Claude, Codex) come first, API keys stay possible.
 - **Simple to host.**
   One container, one SQLite file, a handful of settings.

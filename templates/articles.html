@@ -17,10 +17,19 @@
   </nav>
   {% endif %}
 
-  {% for day in days %}
+  {% if let Some(problem) = ranking_problem %}
+  <p class="notice error">Ranking is paused: {{ problem }}. New articles stay unranked until it works again.</p>
+  {% endif %}
+
+  {% for section in sections %}
+  {% if section.collapsed %}
+  <details class="section">
+    <summary>{{ section.name }} ({{ section.articles.len() }})</summary>
+  {% else %}
   <section>
-    <h2>{{ day.name }}</h2>
-    {% for item in day.articles %}
+    <h2>{{ section.name }}</h2>
+  {% endif %}
+    {% for item in section.articles %}
     {% let article = item.article %}
     <article data-id="{{ article.id }}" data-source="{{ article.source_id }}"
       data-read="{{ article.read }}" data-saved="{{ article.saved }}"
@@ -30,6 +39,23 @@
       </h3>
       {% if let Some(teaser) = article.teaser %}
       <p class="teaser">{{ teaser }}</p>
+      {% endif %}
+      {% if let Some(reason) = item.reason %}
+      <p class="reason">{{ reason }}</p>
+      {% endif %}
+      {% if !item.same_story.is_empty() %}
+      <div class="same-story">
+        <p>Also in</p>
+        <ul>
+          {% for other in item.same_story %}
+          <li data-id="{{ other.id }}" data-source="{{ other.source_id }}" data-read="{{ other.read }}">
+            <span id="article-{{ other.id }}">{{ other.source }}:
+              <a href="{{ other.url }}" target="_blank" rel="noreferrer">{{ other.title }}</a></span>
+            <button type="button" data-split aria-describedby="article-{{ other.id }}">Different story</button>
+          </li>
+          {% endfor %}
+        </ul>
+      </div>
       {% endif %}
       <footer>
         <p>
@@ -63,7 +89,11 @@
       </footer>
     </article>
     {% endfor %}
+  {% if section.collapsed %}
+  </details>
+  {% else %}
   </section>
+  {% endif %}
   {% else %}
   <div class="empty">
     {% match list %}

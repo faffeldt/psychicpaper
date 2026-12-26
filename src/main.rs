@@ -1,10 +1,14 @@
+mod agent;
+mod ai;
 mod collect;
 mod config;
 mod db;
 mod feed;
+mod rank;
 mod web;
 
 use std::{
+    future::pending,
     io::{IsTerminal, stdout},
     sync::Arc,
     time::Duration,
@@ -35,10 +39,35 @@ async fn run() -> Result<()> {
     let config = config::Config::from_env()?;
     let db = db::Db::open(&config.db)?;
     let wake = Arc::new(Notify::new());
+    let (ranker, agent) = match config.ai {
+        Some(config) => {
+            let ai = ai::Ai::new(&config)?;
+            let ranker = config.ranking_model.map(|model| rank::Ranker {
+                db: db.clone(),
+                ai: ai.clone(),
+                model,
+                problem: rank::Problem::default(),
+            });
+            let agent = config
+                .chat_model
+                .map(|model| agent::Agent::new(db.clone(), ai, model, wake.clone()))
+                .transpose()?;
+            (ranker, agent)
+        }
+        None => (None, None),
+    };
     let app = web::App {
         db: db.clone(),
         timezone: config.timezone,
         wake: wake.clone(),
+        ranking: ranker.as_ref().map(|ranker| ranker.problem.clone()),
+        agent,
+    };
+    let ranking = async {
+        match ranker {
+            Some(ranker) => ranker.run().await,
+            None => pending().await,
+        }
     };
     let listener = TcpListener::bind(config.listen)
         .await
@@ -50,6 +79,7 @@ async fn run() -> Result<()> {
     tokio::select! {
         result = axum::serve(listener, web::router(app)).with_graceful_shutdown(shutdown) => result?,
         result = collect::run(db, config.interval, wake) => result?,
+        () = ranking => {}
         // One stuck connection must not keep the service from stopping.
         () = async { too_late.await; sleep(SHUTDOWN_LIMIT).await } => tracing::warn!("stopped with open connections"),
     }

@@ -89,6 +89,8 @@ We did not run any of them.
 - `claude setup-token` creates a [one-year token][claude-auth], which suits a container.
 - OpenAI [recommends API keys][codex-auth] for automation and treats ChatGPT login as an advanced option.
 - Codex rewrites its login file, so it needs its own writable copy. Never share it between machines.
+- `pi auth print-bearer-token --provider openai` prints a token for the normal OpenAI API and renews it when needed.
+  With such a token, the API only accepts streamed requests with a list as input.
 
 [#1276]: https://github.com/DevXDojo/MrRSS/issues/1276
 [#1277]: https://github.com/DevXDojo/MrRSS/issues/1277

@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+
+{% block title %}Agent{% endblock %}
+
+{% block main %}
+<main>
+  <h1>Agent</h1>
+
+  {% if !is_on %}
+  <p class="notice">The agent is switched off. The README explains how to choose an AI model for it.</p>
+  {% endif %}
+
+  <div aria-live="polite">
+    <div id="log" data-busy="{{ is_busy }}">
+      {% for entry in chat %}
+      <div class="entry {{ entry.kind.key() }}"{% if loop.last && !is_busy && !is_unanswered %} id="latest"{% endif %}>
+        {% if let Some(change) = entry.change %}
+        <p>{{ change }}</p>
+        {% if entry.undone %}
+        <span class="undone">Undone</span>
+        {% else %}
+        <form method="post" action="/agent/{{ entry.id }}/undo"><button>Undo</button></form>
+        {% endif %}
+        {% else %}
+        <p>{{ entry.text }}</p>
+        {% endif %}
+      </div>
+      {% else %}
+      <div class="empty">
+        <p>Tell me what you want to read more or less of.</p>
+        <p>“Less about cloud regions”, “Why is the Rust article so low?”, “Add simonwillison.net”</p>
+      </div>
+      {% endfor %}
+      {% if is_busy %}
+      <p class="entry thinking" id="latest">Working on it…</p>
+      {% else if is_unanswered %}
+      <p class="entry error" id="latest">No answer arrived. Please send your message again.</p>
+      {% endif %}
+    </div>
+  </div>
+
+  {% if is_on %}
+  <form class="message" method="post" action="/agent">
+    <label for="new-message">Your message</label>
+    <textarea id="new-message" name="message" rows="3" maxlength="4000" required></textarea>
+    <p class="hint">Your messages, rules, ratings and article titles are sent to the AI provider.
+      Add feeds with a secret address on the <a href="/sources">Sources</a> page instead.</p>
+    <button class="strong" id="send"{% if is_busy %} disabled{% endif %}>Send</button>
+  </form>
+  {% endif %}
+</main>
+{% endblock %}

@@ -16,10 +16,55 @@ const MAX_AGE: i64 = 14 * 24 * 60 * 60;
 const TEASER_LENGTH: usize = 300;
 /// Enough markup for a title or teaser, while a hostile feed cannot keep us busy.
 const MAX_TEXT_SIZE: usize = 10_000;
+/// Pages announce their feed at the top.
+const MAX_PAGE_SIZE: usize = 1_000_000;
 const INLINE_TAGS: &[&str] = &[
     "a", "abbr", "b", "cite", "code", "del", "em", "font", "i", "ins", "kbd", "mark", "q", "s", "small", "span",
     "strong", "sub", "sup", "time", "u", "wbr",
 ];
+
+/// Finds the feed that a web page announces for its readers.
+pub fn announced_by(page: &[u8], address: &Url) -> Option<Url> {
+    let page = String::from_utf8_lossy(&page[..page.len().min(MAX_PAGE_SIZE)]);
+    let input = BufferQueue::default();
+    input.push_back((*page).into());
+    let tokenizer = Tokenizer::new(FeedLink::default(), TokenizerOpts::default());
+    let _ = tokenizer.feed(&input);
+    tokenizer.end();
+    let link = tokenizer.sink.0.take()?;
+    address
+        .join(&link)
+        .ok()
+        .filter(|url| matches!(url.scheme(), "http" | "https"))
+}
+
+#[derive(Default)]
+struct FeedLink(RefCell<Option<String>>);
+
+impl TokenSink for FeedLink {
+    type Handle = ();
+
+    fn process_token(&self, token: Token, _line: u64) -> TokenSinkResult<()> {
+        if let Token::TagToken(tag) = token
+            && &*tag.name == "link"
+            && self.0.borrow().is_none()
+        {
+            let attribute = |name: &str| {
+                let attribute = tag.attrs.iter().find(|attribute| &*attribute.name.local == name)?;
+                Some(attribute.value.trim().to_string())
+            };
+            let is_feed = attribute("rel").is_some_and(|rel| rel.eq_ignore_ascii_case("alternate"))
+                && matches!(
+                    attribute("type").as_deref(),
+                    Some("application/rss+xml" | "application/atom+xml")
+                );
+            if is_feed {
+                *self.0.borrow_mut() = attribute("href");
+            }
+        }
+        TokenSinkResult::Continue
+    }
+}
 
 /// `address` is where the feed was found after all redirects.
 pub fn parse(feed: &[u8], address: &Url, now: i64) -> Result<Vec<NewArticle>> {
@@ -321,6 +366,20 @@ mod tests {
         let start = std::time::Instant::now();
         assert_eq!(rss_teaser(&nested), None);
         assert!(start.elapsed() < std::time::Duration::from_secs(5));
+    }
+
+    #[test]
+    fn a_web_page_can_announce_its_feed() {
+        let address = Url::parse("https://example.com/blog/").unwrap();
+        let find = |page: &str| announced_by(page.as_bytes(), &address).map(String::from);
+        let page = r#"<!DOCTYPE html><head><link rel="stylesheet" href="/style.css">
+            <link rel="alternate" hreflang="de" href="/de">
+            <LINK REL="alternate" type="application/atom+xml" href="feed.xml">
+            <link rel="alternate" type="application/rss+xml" href="/second.xml"></head>"#;
+        assert_eq!(find(page).as_deref(), Some("https://example.com/blog/feed.xml"));
+        assert_eq!(find("<html><body>No feed</body></html>"), None);
+        let file = r#"<link rel="alternate" type="application/rss+xml" href="file:///etc/passwd">"#;
+        assert_eq!(find(file), None);
     }
 
     #[test]

@@ -28,12 +28,47 @@ function countUnread(source, difference) {
   }
 }
 
+/** Marking a story as read includes the same story from other sources. */
+function wholeStory(article) {
+  return [article, ...article.querySelectorAll("[data-id]")];
+}
+
+function isShown(article) {
+  return !article.closest("details:not([open])");
+}
+
+async function split(id) {
+  const response = await fetch(`/articles/${id}/split`, { method: "POST" });
+  if (response.status !== 204) throw new Error(`Splitting answered ${response.status}`);
+  location.reload();
+}
+
+/** Shows the answer of the agent as soon as it is there. */
+async function followAgent() {
+  let log = document.querySelector("#log");
+  while (log?.dataset.busy === "true") {
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    try {
+      const response = await fetch("/agent");
+      const page = new DOMParser().parseFromString(await response.text(), "text/html");
+      const next = page.querySelector("#log");
+      if (!next || next.innerHTML === log.innerHTML) continue;
+      log.replaceWith(next);
+      log = next;
+      document.querySelector("#latest").scrollIntoView({ block: "nearest" });
+    } catch (error) {
+      console.error(error);
+    }
+  }
+  document.querySelector("#send")?.removeAttribute("disabled");
+}
+
 async function markAll(button, undo) {
   if (undo) {
     await mark(undoable, "read", false);
     undoable = [];
   } else {
-    const unread = [...document.querySelectorAll('article[data-read="false"]')];
+    const unread = [...document.querySelectorAll('[data-id][data-read="false"]')].filter(isShown);
     if (!unread.length) return "Everything shown is already read.";
     await mark(unread, "read", true);
     undoable = unread;
@@ -74,7 +109,9 @@ document.addEventListener("click", (event) => {
   if (button?.dataset.mark) {
     const field = button.dataset.mark;
     const value = article.dataset[field] === "false";
-    attempt(() => mark([article], field, value));
+    attempt(() => mark(field === "read" ? wholeStory(article) : [article], field, value));
+  } else if (button?.dataset.split !== undefined) {
+    attempt(() => split(button.closest("[data-id]").dataset.id));
   } else if (button?.dataset.rate) {
     const rating = article.dataset.rating === button.dataset.rate ? "" : button.dataset.rate;
     attempt(() => rate(article, rating));
@@ -83,6 +120,24 @@ document.addEventListener("click", (event) => {
     attempt(() => markAll(button, undo));
   }
 });
+
+// What I open teaches the ranking what I like. A middle click only sends "auxclick".
+for (const type of ["click", "auxclick"]) {
+  document.addEventListener(type, (event) => {
+    const article = event.target.closest("a[target]")?.closest("[data-id]");
+    if (article && event.button !== 2) change([article], { opened: true }).catch(console.error);
+  });
+}
+
+// On a phone, the return key is the only way to start a new line.
+document.addEventListener("keydown", (event) => {
+  const isSend = event.key === "Enter" && !event.shiftKey && !event.isComposing;
+  if (!isSend || event.target.id !== "new-message" || !matchMedia("(pointer: fine)").matches) return;
+  event.preventDefault();
+  if (!document.querySelector("#send").disabled) event.target.form.requestSubmit();
+});
+
+followAgent();
 
 document.addEventListener("change", (event) => {
   const article = event.target.closest("[data-note]")?.closest("article");
