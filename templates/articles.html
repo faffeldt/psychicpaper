@@ -59,7 +59,7 @@
       {% endif %}
       <footer>
         <p>
-          {{ article.source }} ·
+          <span class="article-source">{{ article.source }}</span> ·
           <time datetime="{{ item.published.at }}">{{ item.published.text }}</time>
         </p>
         <div class="ratings" role="group" aria-label="Your feedback">
