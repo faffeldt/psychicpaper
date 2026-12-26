@@ -85,6 +85,7 @@ async function followRanking() {
   const ranking = document.querySelector("#ranking");
   const queue = ranking?.querySelector(".queue");
   if (!queue) return;
+  const cancel = ranking.querySelector("[data-cancel]");
   while (ranking.dataset.left !== "0") {
     await new Promise((resolve) => setTimeout(resolve, 2000));
     try {
@@ -93,6 +94,7 @@ async function followRanking() {
       const page = new DOMParser().parseFromString(await response.text(), "text/html");
       const next = page.querySelector("#ranking");
       ranking.dataset.left = next?.dataset.left ?? "0";
+      cancel.hidden = next?.querySelector("[data-cancel]").hidden ?? true;
       // Only the content changes, so an open queue stays open and keeps its place.
       for (const part of ["summary", ".queued"]) {
         const [old, current] = [queue, next].map((parent) => parent?.querySelector(part));

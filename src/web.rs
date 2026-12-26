@@ -62,6 +62,7 @@ pub fn router(app: App) -> Router {
         .route("/articles", patch(change_articles))
         .route("/articles/{id}/split", post(split_article))
         .route("/rank", post(rank_again))
+        .route("/rank/cancel", post(cancel_ranking))
         .route("/agent", get(chat).post(send_message))
         .route("/agent/{id}/undo", post(undo_change))
         .route("/rules", get(rules).post(save_rules))
@@ -158,6 +159,7 @@ struct ArticlesPage {
 
 struct Queue {
     is_running: bool,
+    can_cancel: bool,
     /// Scored since the current run started.
     done: usize,
     /// With the AI right now.
@@ -179,6 +181,7 @@ impl Queue {
             .partition(|article| batch.contains(&article.id));
         Ok(Self {
             is_running,
+            can_cancel: db::can_cancel_ranking(tx, now - RANKED_AGE)?,
             done,
             active,
             waiting,
@@ -451,6 +454,14 @@ async fn rank_again(State(app): State<App>) -> Result<Response, Failure> {
     app.db.call(db::rank_again).await?;
     ranking.wake();
     Ok(Redirect::to("/").into_response())
+}
+
+async fn cancel_ranking(State(app): State<App>) -> Result<Redirect, Failure> {
+    app.db.call(db::cancel_ranking).await?;
+    if let Some(ranking) = &app.ranking {
+        ranking.cancel();
+    }
+    Ok(Redirect::to("/"))
 }
 
 #[derive(Template)]
@@ -840,6 +851,11 @@ mod tests {
         assert!(unread.contains("1 article waiting to be ranked") && unread.contains("50 · Because"));
         assert!(unread.contains("Up next (1)") && unread.contains("<li>Neue CPU <span>Golem</span></li>"));
         assert!(!page(&app, "/history").await.contains("Rank again"));
+
+        let cancel = Request::post("/rank/cancel").body(Body::empty()).unwrap();
+        assert_eq!(send(&app, cancel).await.0, StatusCode::SEE_OTHER);
+        let unread = page(&app, "/").await;
+        assert!(!unread.contains("waiting to be ranked") && unread.contains("50 · Because"));
     }
 
     #[tokio::test]
