@@ -37,6 +37,13 @@
       <h3 id="article-{{ article.id }}">
         <a href="{{ article.url }}" target="_blank" rel="noreferrer">{{ article.title }}</a>
       </h3>
+      {% if let Some(verdict) = article.verdict && !verdict.tags.is_empty() %}
+      <ul class="tags" aria-label="Topics">
+        {% for tag in verdict.tags %}
+        <li>{{ tag }}</li>
+        {% endfor %}
+      </ul>
+      {% endif %}
       {% if let Some(teaser) = article.teaser %}
       <p class="teaser">{{ teaser }}</p>
       {% endif %}

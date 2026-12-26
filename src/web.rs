@@ -771,6 +771,7 @@ mod tests {
                     let verdict = db::Verdict {
                         score: *score,
                         reason: format!("Reason {id}"),
+                        tags: vec![format!("Tag {id}")],
                     };
                     db::record_verdict(tx, *id, &verdict, *same_story_as, "small", 1, 1)?;
                 }
@@ -838,6 +839,19 @@ mod tests {
                 "T1.",
             ],
         );
+    }
+
+    #[tokio::test]
+    async fn tags_are_shown_on_every_list() {
+        let app = app();
+        collect(&app, GOLEM, &["First"]).await;
+        rank(&app, &[(1, 50, None)]).await;
+        assert!(page(&app, "/").await.contains("Tag 1"));
+
+        change(&app, r#"{"ids": [1], "saved": true}"#, &[]).await;
+        change(&app, r#"{"ids": [1], "read": true}"#, &[]).await;
+        assert!(page(&app, "/saved").await.contains("Tag 1"));
+        assert!(page(&app, "/history").await.contains("Tag 1"));
     }
 
     #[tokio::test]

@@ -19,6 +19,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/1_feed.sql"),
     include_str!("migrations/2_feedback.sql"),
     include_str!("migrations/3_agent.sql"),
+    include_str!("migrations/4_tags.sql"),
 ];
 
 /// One shared connection, so the service can never lock itself out of its own database.
@@ -155,6 +156,8 @@ pub struct Verdict {
     /// 0 to 100, higher is better.
     pub score: u8,
     pub reason: String,
+    /// The topics of the article.
+    pub tags: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -288,7 +291,7 @@ pub fn articles(tx: &Transaction, list: List, limit: u32) -> rusqlite::Result<Ve
                 a.saved_at IS NOT NULL, a.{listed_at}, f.rating, f.note, s.id,
                 s.removed_at IS NOT NULL, a.story_id,
                 EXISTS (SELECT 1 FROM articles o WHERE o.story_id = a.story_id AND o.read_at IS NOT NULL),
-                v.score, v.reason
+                v.score, v.reason, v.tags
          FROM articles a JOIN sources s ON s.id = a.source_id
              LEFT JOIN feedback f ON f.article_id = a.id
              LEFT JOIN verdicts v ON v.article_id = a.id
@@ -319,14 +322,16 @@ pub fn articles(tx: &Transaction, list: List, limit: u32) -> rusqlite::Result<Ve
     .collect()
 }
 
-/// Reads the score and reason from two neighboring columns, which are empty until an article is ranked.
+/// Reads the score, reason and tags from neighboring columns, which are empty until an article is ranked.
 fn verdict(row: &Row, score: usize) -> rusqlite::Result<Option<Verdict>> {
     let Some(value) = row.get(score)? else {
         return Ok(None);
     };
+    let tags: String = row.get(score + 2)?;
     Ok(Some(Verdict {
         score: value,
         reason: row.get(score + 1)?,
+        tags: tags.split_terminator(',').map(String::from).collect(),
     }))
 }
 
@@ -540,12 +545,20 @@ pub fn record_verdict(
         )?;
     }
     tx.execute(
-        "INSERT INTO verdicts (article_id, score, reason, model, rules_version, ranked_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+        "INSERT INTO verdicts (article_id, score, reason, tags, model, rules_version, ranked_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
          ON CONFLICT (article_id) DO UPDATE SET
-             score = excluded.score, reason = excluded.reason, model = excluded.model,
+             score = excluded.score, reason = excluded.reason, tags = excluded.tags, model = excluded.model,
              rules_version = excluded.rules_version, ranked_at = excluded.ranked_at",
-        params![article, verdict.score, verdict.reason, model, rules_version, now],
+        params![
+            article,
+            verdict.score,
+            verdict.reason,
+            verdict.tags.join(","),
+            model,
+            rules_version,
+            now
+        ],
     )?;
     Ok(())
 }
@@ -579,7 +592,7 @@ pub fn search(tx: &Transaction, words: &str, order: Order, limit: u32) -> rusqli
     let words: Vec<_> = words.split_whitespace().map(str::to_ascii_lowercase).collect();
     tx.prepare(&format!(
         "SELECT a.id, s.name, {SHORT_TITLE}, a.teaser, a.published_at, a.read_at IS NOT NULL,
-                a.saved_at IS NOT NULL, v.score, v.reason
+                a.saved_at IS NOT NULL, v.score, v.reason, v.tags
          FROM articles a JOIN sources s ON s.id = a.source_id
              LEFT JOIN verdicts v ON v.article_id = a.id
          WHERE NOT EXISTS (
