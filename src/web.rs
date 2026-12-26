@@ -22,8 +22,8 @@ use crate::db::{self, Article, Db, Feedback, List, Rating, Source};
 
 const PAGE_SIZE: u32 = 200;
 const SECURITY_POLICY: HeaderValue = HeaderValue::from_static(
-    "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; form-action 'self'; \
-     base-uri 'none'; frame-ancestors 'none'",
+    "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; \
+     form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
 );
 
 #[derive(Clone)]
@@ -51,6 +51,7 @@ pub fn router(app: App) -> Router {
         .route("/sources/{id}/remove", post(remove_source))
         .route("/assets/style.css", get(style))
         .route("/assets/app.js", get(script))
+        .route("/assets/favicon.svg", get(favicon))
         .route("/health", get(health))
         .fallback(not_found)
         .layer(middleware::from_fn(protect))
@@ -432,6 +433,10 @@ async fn style() -> impl IntoResponse {
 
 async fn script() -> impl IntoResponse {
     asset("text/javascript; charset=utf-8", include_str!("../assets/app.js"))
+}
+
+async fn favicon() -> impl IntoResponse {
+    asset("image/svg+xml", include_str!("../assets/favicon.svg"))
 }
 
 fn asset(content_type: &'static str, content: &'static str) -> impl IntoResponse {

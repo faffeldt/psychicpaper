@@ -1,3 +1,5 @@
+<img src="assets/favicon.svg" width="96" height="96" alt="">
+
 # psychicpaper
 
 A self-hosted daily news page that learns what I want to read and links to the original articles.
