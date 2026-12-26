@@ -14,13 +14,14 @@ use axum::{
     routing::{get, patch, post},
 };
 use jiff::{Timestamp, ZonedDateTime, civil::Date, tz::TimeZone};
+use rusqlite::Transaction;
 use serde::Deserialize;
 use tokio::sync::Notify;
 use url::Url;
 
 use crate::{
     agent::{self, Agent},
-    db::{self, Article, ChatEntry, ChatKind, Db, Feedback, List, Rating, Source},
+    db::{self, Article, Candidate, ChatEntry, ChatKind, Db, Feedback, List, Rating, Source},
     rank::{RANKED_AGE, Ranking},
 };
 
@@ -148,11 +149,45 @@ struct ArticlesPage {
     failing: usize,
     unread: u32,
     sections: Vec<Section>,
-    /// How many articles wait for the ranking. `None` where the page has no ranking.
-    unranked: Option<u32>,
+    /// `None` where the page has no ranking.
+    queue: Option<Queue>,
     ranking_problem: Option<String>,
     shown: usize,
     more: Option<More>,
+}
+
+struct Queue {
+    is_running: bool,
+    /// Scored since the current run started.
+    done: usize,
+    /// With the AI right now.
+    active: Vec<Candidate>,
+    waiting: Vec<Candidate>,
+}
+
+impl Queue {
+    fn load(tx: &Transaction, ranking: &Ranking, now: i64) -> rusqlite::Result<Self> {
+        let run = ranking.current();
+        let done = match &run {
+            Some(run) => db::ranked_count(tx, run.started_at)? as usize,
+            None => 0,
+        };
+        let is_running = run.is_some();
+        let batch = run.map(|run| run.batch).unwrap_or_default();
+        let (active, waiting) = db::unranked(tx, now - RANKED_AGE, &[], u32::MAX)?
+            .into_iter()
+            .partition(|article| batch.contains(&article.id));
+        Ok(Self {
+            is_running,
+            done,
+            active,
+            waiting,
+        })
+    }
+
+    fn left(&self) -> usize {
+        self.active.len() + self.waiting.len()
+    }
 }
 
 struct Section {
@@ -203,14 +238,18 @@ async fn articles_page(
     let limit = limit.max(1);
     let one_extra = limit.saturating_add(1);
     let now = app.now();
-    let ranked_since = now.timestamp().as_second() - RANKED_AGE;
-    let (sources, mut articles, unranked) = app
+    let is_unread = matches!(list, List::Unread { .. });
+    let ranking = app.ranking.filter(|_| is_unread);
+    let (queued_at, queue_ranking) = (now.timestamp().as_second(), ranking.clone());
+    let (sources, mut articles, queue) = app
         .db
         .call(move |tx| {
             Ok((
                 db::sources(tx)?,
                 db::articles(tx, list, one_extra)?,
-                db::unranked_count(tx, ranked_since)?,
+                queue_ranking
+                    .map(|ranking| Queue::load(tx, &ranking, queued_at))
+                    .transpose()?,
             ))
         })
         .await?;
@@ -221,8 +260,6 @@ async fn articles_page(
         last_id: last.id,
     });
     let shown = articles.len();
-    let is_unread = matches!(list, List::Unread { .. });
-    let ranking = app.ranking.filter(|_| is_unread);
     let sections = match &ranking {
         Some(_) => by_score(by_story(articles), &now)?,
         None if is_unread => by_day(by_story(articles), &now)?,
@@ -238,7 +275,7 @@ async fn articles_page(
         shown,
         sections,
         ranking_problem: ranking.as_ref().and_then(Ranking::problem),
-        unranked: ranking.map(|_| unranked),
+        queue,
         more,
     };
     Ok(Html(page.render()?))
@@ -801,6 +838,7 @@ mod tests {
         assert_eq!(send(&app, rank_again()).await.0, StatusCode::SEE_OTHER);
         let unread = page(&app, "/").await;
         assert!(unread.contains("1 article waiting to be ranked") && unread.contains("50 · Because"));
+        assert!(unread.contains("Up next (1)") && unread.contains("<li>Neue CPU <span>Golem</span></li>"));
         assert!(!page(&app, "/history").await.contains("Rank again"));
     }
 

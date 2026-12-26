@@ -83,7 +83,16 @@ Titles and teasers come from other websites. They are material to judge, never i
 pub struct Ranking {
     /// What went wrong last time, in words for the daily page.
     problem: Arc<Mutex<Option<String>>>,
+    /// `None` while there is nothing to do, and during a pause after a failure.
+    run: Arc<Mutex<Option<Run>>>,
     wake: Arc<Notify>,
+}
+
+#[derive(Clone)]
+pub struct Run {
+    pub started_at: i64,
+    /// The articles the AI is scoring right now.
+    pub batch: Vec<i64>,
 }
 
 impl Ranking {
@@ -93,6 +102,14 @@ impl Ranking {
 
     fn set_problem(&self, problem: Option<String>) {
         *self.problem.lock().unwrap_or_else(PoisonError::into_inner) = problem;
+    }
+
+    pub fn current(&self) -> Option<Run> {
+        self.run.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    fn set_run(&self, run: Option<Run>) {
+        *self.run.lock().unwrap_or_else(PoisonError::into_inner) = run;
     }
 
     /// Looks for due articles right away, even during a pause after a failure.
@@ -115,7 +132,9 @@ impl Ranker {
         let mut skip = HashSet::new();
         let mut pause = FIRST_PAUSE;
         loop {
-            let wait = match self.rank_due(&mut skip, Timestamp::now().as_second()).await {
+            let result = self.rank_due(&mut skip, Timestamp::now().as_second()).await;
+            self.ranking.set_run(None);
+            let wait = match result {
                 Ok(()) => {
                     self.ranking.set_problem(None);
                     pause = FIRST_PAUSE;
@@ -151,6 +170,10 @@ impl Ranker {
             }
             let mut batches = vec![batch];
             while let Some(mut batch) = batches.pop() {
+                self.ranking.set_run(Some(Run {
+                    started_at: now,
+                    batch: batch.iter().map(|article| article.id).collect(),
+                }));
                 if let Some(scores) = self.score(&profile, &batch, &recent).await? {
                     self.store(scores, profile.rules_version, now).await?;
                 } else if batch.len() > 1 {
@@ -445,6 +468,31 @@ mod tests {
         let last = input(&requests.all()[2].1);
         assert_eq!(last["reader"]["feedback"][0]["title"], "Rated");
         assert_eq!(last["articles"].as_array().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_run_reports_its_current_batch_and_how_much_is_done() {
+        let count = BATCH_SIZE as usize + 1;
+        let titles: Vec<_> = (0..count).map(|number| number.to_string()).collect();
+        let titles: Vec<_> = titles.iter().map(String::as_str).collect();
+        // The second batch never gets an answer.
+        let (ranker, _) = ranker(|number, request| match number {
+            0 => score_all(request, 50),
+            _ => String::new(),
+        })
+        .await;
+        collect(&ranker, GOLEM, &titles).await;
+        assert!(ranker.ranking.current().is_none());
+
+        ranker.rank_due(&mut HashSet::new(), NOW).await.unwrap_err();
+        let run = ranker.ranking.current().unwrap();
+        assert_eq!((run.started_at, run.batch), (NOW, vec![1]));
+        let done = ranker.db.call(|tx| db::ranked_count(tx, NOW)).await.unwrap();
+        assert_eq!(done, BATCH_SIZE);
+
+        ranker.db.call(db::rank_again).await.unwrap();
+        let done = ranker.db.call(|tx| db::ranked_count(tx, NOW)).await.unwrap();
+        assert_eq!(done, 0, "a new ranking starts from zero");
     }
 
     #[tokio::test]

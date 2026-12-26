@@ -21,12 +21,40 @@
   <p class="notice error">Ranking is paused: {{ problem }}. New articles stay unranked until it works again.</p>
   {% endif %}
 
-  {% if let Some(unranked) = unranked %}
+  {% if let Some(queue) = queue %}
   {% if shown > 0 %}
-  <form id="ranking" method="post" action="/rank" data-unranked="{{ unranked }}">
-    <button>Rank again</button>
-    <p role="status">{% if *unranked > 0 %}{{ unranked }} article{{ unranked|pluralize }} waiting to be ranked{% endif %}</p>
-  </form>
+  {% let left = queue.left() %}
+  <div id="ranking" data-left="{{ left }}">
+    <form method="post" action="/rank"><button>Rank again</button></form>
+    {% if left > 0 %}
+    <details class="queue">
+      <summary>
+        {% if queue.is_running %}
+        <span class="spinner"></span>
+        Ranking, {{ queue.done }} of {{ queue.done + left }} done
+        <progress value="{{ queue.done }}" max="{{ queue.done + left }}" aria-hidden="true"></progress>
+        {% else %}
+        {{ left }} article{{ left|pluralize }} waiting to be ranked
+        {% endif %}
+      </summary>
+      <div class="queued">
+        {% if !queue.active.is_empty() %}
+        <p>With the AI right now ({{ queue.active.len() }})</p>
+        <ul class="active">
+          {% for article in queue.active %}<li>{{ article.title }} <span>{{ article.source }}</span></li>{% endfor %}
+        </ul>
+        {% endif %}
+        {% if !queue.waiting.is_empty() %}
+        <p>Up next ({{ queue.waiting.len() }})</p>
+        <ul>
+          {% for article in queue.waiting %}<li>{{ article.title }} <span>{{ article.source }}</span></li>{% endfor %}
+        </ul>
+        {% endif %}
+      </div>
+    </details>
+    {% endif %}
+    <p role="status"></p>
+  </div>
   {% endif %}
   {% endif %}
 
