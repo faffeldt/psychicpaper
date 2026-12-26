@@ -137,6 +137,48 @@ document.addEventListener("keydown", (event) => {
   if (!document.querySelector("#send").disabled) event.target.form.requestSubmit();
 });
 
+/** The closest article before or after the focused element, or after the place that "Show more" jumped to. */
+function neighbour(direction) {
+  const focused = document.activeElement;
+  const start = focused === document.body ? (document.querySelector(":target") ?? focused) : focused;
+  const from = start.closest("article") ?? start;
+  const articles = [...document.querySelectorAll("article")].filter(isShown);
+  return direction === "next"
+    ? articles.find((article) => from.compareDocumentPosition(article) & Node.DOCUMENT_POSITION_FOLLOWING)
+    : articles.findLast((article) => from.compareDocumentPosition(article) & Node.DOCUMENT_POSITION_PRECEDING);
+}
+
+/** Focuses the title link, so that Enter opens the article without any code. */
+function focusArticle(article) {
+  article?.querySelector("h3 a").focus({ preventScroll: true });
+  article?.scrollIntoView({ block: "nearest" });
+  return article;
+}
+
+function openFilter(direction) {
+  const filter = document.querySelector(".filters [aria-current]")?.[`${direction}ElementSibling`];
+  filter?.click();
+  return filter;
+}
+
+const moves = {
+  ArrowDown: () => focusArticle(neighbour("next")),
+  ArrowUp: () => focusArticle(neighbour("previous")),
+  ArrowRight: () => openFilter("next"),
+  ArrowLeft: () => openFilter("previous"),
+};
+moves.j = moves.ArrowDown;
+moves.k = moves.ArrowUp;
+moves.l = moves.ArrowRight;
+moves.h = moves.ArrowLeft;
+
+document.addEventListener("keydown", (event) => {
+  if (event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
+  if (event.target.closest("input, textarea")) return;
+  // Without anywhere to move, the arrow keys still scroll the page.
+  if (moves[event.key]?.()) event.preventDefault();
+});
+
 followAgent();
 
 document.addEventListener("change", (event) => {
