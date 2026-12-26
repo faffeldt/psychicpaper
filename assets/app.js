@@ -80,28 +80,33 @@ async function followAgent() {
   document.querySelector("#send")?.removeAttribute("disabled");
 }
 
-/** Counts down while articles are ranked. The list stays as it is until I ask for the new one. */
+/** Shows the progress of the ranking. The list stays as it is until I ask for the new one. */
 async function followRanking() {
   const ranking = document.querySelector("#ranking");
-  if (!ranking || ranking.dataset.unranked === "0") return;
-  const status = ranking.querySelector("[role=status]");
-  while (ranking.dataset.unranked !== "0") {
-    await new Promise((resolve) => setTimeout(resolve, 3000));
+  const queue = ranking?.querySelector(".queue");
+  if (!queue) return;
+  while (ranking.dataset.left !== "0") {
+    await new Promise((resolve) => setTimeout(resolve, 2000));
     try {
       const response = await fetch("/?limit=1");
+      if (!response.ok) continue;
       const page = new DOMParser().parseFromString(await response.text(), "text/html");
       const next = page.querySelector("#ranking");
-      if (!next) return;
-      ranking.dataset.unranked = next.dataset.unranked;
-      status.textContent = next.querySelector("[role=status]").textContent;
+      ranking.dataset.left = next?.dataset.left ?? "0";
+      // Only the content changes, so an open queue stays open and keeps its place.
+      for (const part of ["summary", ".queued"]) {
+        const [old, current] = [queue, next].map((parent) => parent?.querySelector(part));
+        if (current && current.innerHTML !== old.innerHTML) old.innerHTML = current.innerHTML;
+      }
     } catch (error) {
       console.error(error);
     }
   }
+  queue.remove();
   const show = document.createElement("a");
   show.href = location.pathname + location.search;
   show.textContent = "Show the new order";
-  status.replaceChildren("Ranking is done. ", show);
+  ranking.querySelector("[role=status]").replaceChildren("Ranking is done. ", show);
 }
 
 async function markAll() {

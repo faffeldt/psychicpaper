@@ -306,6 +306,82 @@ details.section > summary {
   font-size: 0.875rem;
 }
 
+.queue[open] {
+  flex-basis: 100%;
+}
+
+.queue summary {
+  flex-wrap: wrap;
+  gap: 0 0.625rem;
+}
+
+.queue summary::after {
+  content: "Show queue";
+  color: var(--accent);
+  text-decoration: underline;
+}
+
+.queue[open] summary::after {
+  content: "Hide queue";
+}
+
+.queue progress {
+  width: 8rem;
+  height: 0.375rem;
+  accent-color: var(--spark);
+}
+
+.spinner {
+  width: 1rem;
+  height: 1rem;
+  border: 2px solid var(--line);
+  border-top-color: var(--spark);
+  border-radius: 50%;
+  animation: spin 0.9s linear infinite;
+}
+
+@keyframes spin {
+  to { rotate: 1turn; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spinner {
+    animation-duration: 6s;
+  }
+}
+
+.queued {
+  max-height: 20rem;
+  overflow-y: auto;
+  padding: 0 0.875rem 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+}
+
+.queued p {
+  margin-top: 0.75rem;
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.queued ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.queued li {
+  margin-top: 0.375rem;
+}
+
+.queued .active li {
+  color: var(--ink);
+}
+
+.queued span {
+  color: var(--spark);
+}
+
 .ratings {
   margin: 0 0 0 -0.625rem;
 }
@@ -346,7 +422,7 @@ article .note {
 }
 
 [data-list="/"] article[data-read="true"],
-[data-list="/"] :is(section, details):not(:has(article[data-read="false"])),
+[data-list="/"] :is(section, details.section):not(:has(article[data-read="false"])),
 [data-list="/history"] article[data-read="false"],
 [data-list="/history"] section:not(:has(article[data-read="true"])) {
   display: none;

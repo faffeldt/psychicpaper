@@ -503,6 +503,15 @@ pub fn unranked_count(tx: &Transaction, since: i64) -> rusqlite::Result<u32> {
     tx.query_row(&format!("SELECT count(*) {UNRANKED}"), [since], |row| row.get(0))
 }
 
+/// How many articles got a verdict for the current rules since then.
+pub fn ranked_count(tx: &Transaction, since: i64) -> rusqlite::Result<u32> {
+    tx.query_row(
+        "SELECT count(*) FROM verdicts WHERE ranked_at >= ?1 AND rules_version = (SELECT version FROM rules)",
+        [since],
+        |row| row.get(0),
+    )
+}
+
 /// The newest ones come first.
 pub fn unranked(tx: &Transaction, since: i64, skip: &[i64], limit: u32) -> rusqlite::Result<Vec<Candidate>> {
     tx.prepare(&format!(
