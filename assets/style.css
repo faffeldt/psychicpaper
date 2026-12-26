@@ -422,6 +422,10 @@ article .note {
   font-size: 0.9375rem;
 }
 
+.entry.tool > :last-child {
+  flex-shrink: 0;
+}
+
 .thinking, .undone {
   color: var(--muted);
 }
