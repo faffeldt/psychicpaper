@@ -6,7 +6,8 @@ In Doctor Who, [psychic paper](https://en.wikipedia.org/wiki/Psychic_paper) is a
 that shows people what the Doctor wants them to see.
 This one shows me the news I want to see.
 
-**Status:** collecting, reading, saving and rating work. AI ranking comes next.
+**Status:** collecting, reading, saving and rating work without AI.
+With an AI model, it also ranks the articles, groups the ones about the same story, and has an agent to talk to.
 
 ## Run it
 
@@ -20,6 +21,33 @@ Then open <http://localhost:8080>.
 
 There is no login, so keep it on a private network.
 
+## Switch on the AI
+
+Ranking and the agent are separate, choosing a model switches each one on.
+Any provider that speaks the OpenAI Responses API should work, tested is only OpenAI.
+
+```sh
+export PSYCHICPAPER_AI_RANKING_MODEL=gpt-6-luna
+export PSYCHICPAPER_AI_CHAT_MODEL=gpt-6.2-sol
+export PSYCHICPAPER_AI_KEY=...
+```
+
+A ChatGPT subscription works through [pi](https://pi.dev), which keeps the login fresh.
+Run `/login openai` in pi once, then use this instead of a key:
+
+```sh
+export PSYCHICPAPER_AI_KEY_COMMAND='pi auth print-bearer-token --provider openai --min-expiry 5m'
+```
+
+The container image does not include pi, so it needs a key.
+
+- **Ranking** scores unread articles of the last 14 days, based on your rules, your ratings, and what you opened or saved.
+  Low ones are collapsed, never hidden. About one in ten of them is shown anyway, to check the ranking.
+- **The agent** changes rules, ratings and sources when you ask for it, and explains scores.
+  Every change is listed in the chat and can be undone.
+- **What leaves your server:** rules, ratings with notes, chat messages, the names and hosts of your sources,
+  and titles and teasers of articles. Never the full address of a source, unless you write it in the chat.
+
 ## Settings
 
 | Variable | Default | Meaning |
@@ -27,6 +55,11 @@ There is no login, so keep it on a private network.
 | `PSYCHICPAPER_LISTEN` | `127.0.0.1:8080`, in the container `0.0.0.0:8080` | Address and port to listen on |
 | `PSYCHICPAPER_DB` | `psychicpaper.db`, in the container `/data/psychicpaper.db` | SQLite file, created on first start |
 | `PSYCHICPAPER_INTERVAL_MINUTES` | `120` | Time between two checks of a source, a change applies after its next check |
+| `PSYCHICPAPER_AI_RANKING_MODEL` | none | Model that scores and groups articles, ranking is off without it |
+| `PSYCHICPAPER_AI_CHAT_MODEL` | none | Model for the agent, the agent is off without it |
+| `PSYCHICPAPER_AI_KEY` | none | Key for the AI provider |
+| `PSYCHICPAPER_AI_KEY_COMMAND` | none | Shell command that prints the key, runs before every request |
+| `PSYCHICPAPER_AI_URL` | `https://api.openai.com/v1` | Address of the AI provider |
 | `TZ` | system time zone, in the container UTC | Decides where a day starts |
 
 `GET /health` answers 200 while the database works.

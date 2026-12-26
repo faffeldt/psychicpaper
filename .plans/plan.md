@@ -2,15 +2,16 @@
 
 Five phases, each useful on its own.
 Phases 1 and 2 need no AI.
-Status: phases 1 and 2 are built, their "done when" needs a few days of real use.
-Phase 3 is next, it waits for the ratings.
+Status: phases 1 to 4 and the agent are built, their "done when" needs real use.
+Phase 5 is next.
 
 ## Decided
 
 - Rust, one binary, one SQLite file, shipped as a container image
 - Single user, private network, no login
 - Pages rendered on the server, with a little JavaScript for the buttons
-- Provider and model configurable per AI action
+- Model configurable per AI action, with one provider for all of them until a second one is needed
+- AI runs inside the service, switched off by default, through one client for the OpenAI Responses API
 - No Pi Durable: it is made for long multi-step agents, and we need short independent batches
 
 ## Shape
@@ -19,7 +20,7 @@ Phase 3 is next, it waits for the ratings.
 sources -> collect -> articles -> daily page
                          ^
                          |  optional, own tables
-              score / cluster / learn
+           score / group / learn / agent
 ```
 
 The AI part only adds its own data next to the articles.
@@ -72,40 +73,44 @@ They become the test set for phase 3.
 
 **Goal:** the best articles come first.
 
-- Research the OpenAI decision API and Jev
-- Compare candidates on my rated articles: agreement, cost, speed, effort to run
-- Settings per action, for example:
+Built:
 
-  ```toml
-  [ai.scoring]
-  provider = "claude"
-  model = "haiku"
+- Unread articles are scored in batches of 40, based on rules, ratings, and what was opened or saved.
+  A change of the rules scores them again.
+- Each score is stored with its reason, model and rules version.
+- Daily page: top picks, not ranked yet, worth a look, then collapsed low-ranked articles.
+  About one in ten low ones is shown anyway as a check.
+- Without a model, or while the provider fails, new articles are still listed.
 
-  [ai.profile]
-  provider = "codex"
-  model = "..."
-  ```
-
-- Score in batches after each collection, and store provider, model and profile version with each score
-- Daily page: top picks, then by topic, then collapsed low-ranked articles with a few mixed in as a check
-
-**Only the score is required, reason and topic are optional.**
-Decision models return a judgement rather than text, so they could not supply a written reason.
+**Left out:** topics on the daily page. They need a fixed list, and nobody has missed them yet.
 
 **Done when**
 
-- Scoring beats "newest first" on my rated articles.
+- Scoring beats "newest first" on my rated articles. **Open:** there were no real ratings to test with.
 - Turning it off, or a failing provider, leaves phase 1 fully working.
 
-## Phase 4: Clustering
+## Phase 4: Stories
 
 **Goal:** one story appears once, with all its sources.
 
-- First without AI: same link in several sources, such as Hacker News linking to an OpenAI post
-- Then with AI: different articles about the same event
-- Always show which articles were grouped, and allow splitting them
+Built:
+
+- Without AI: the same link in several sources
+- With AI: different articles about the same event, decided once together with the first score
+- All grouped articles are listed, and each one can be split off for good
+- New articles about a story that was read already are collapsed
 
 **Done when** repeated stories no longer fill the page, and wrong groups are rare and easy to undo.
+
+## Agent
+
+**Goal:** steer everything by talking to it.
+
+Built: a chat page. The agent finds and rates articles, rewrites the rules, and adds or removes sources.
+
+- It only has these fixed tools, no shell and no files.
+- Every change is shown with an undo button.
+- It only loads a new address that the reader has seen in the chat, because article text could talk it into others.
 
 ## Phase 5: Weekly profile
 
@@ -122,8 +127,7 @@ Decision models return a judgement rather than text, so they could not supply a 
 | Question | Needed by | Leaning |
 |---|---|---|
 | Accept only known host names, against DNS rebinding? Needs one more setting. | Any time | Decide with Felix |
-| Does AI run inside the service or as a second container? | Phase 3 | Inside, switched off by default |
-| How do the Claude and Codex programs get into the container? | Phase 3 | A second, larger image variant |
-| Which provider for which action? | Phase 3 to 5 | Decide with the test set |
+| How does a subscription login work in the container? | Deployment | An API key, or an image with pi |
+| Which model for which action? | Any time | Decide with the test set |
 
 [anthropic-feed]: https://raw.githubusercontent.com/Olshansk/rss-feeds/main/feeds/feed_anthropic_news.xml

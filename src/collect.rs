@@ -4,6 +4,7 @@ use anyhow::{Context, Result, anyhow, ensure};
 use jiff::Timestamp;
 use reqwest::Client;
 use tokio::{sync::Notify, task::JoinSet, time::timeout};
+use url::Url;
 
 use crate::{
     db::{self, Db, DueSource, NewArticle},
@@ -26,7 +27,25 @@ pub async fn run(db: Db, interval: Duration, wake: Arc<Notify>) -> Result<()> {
     }
 }
 
-fn client() -> Result<Client> {
+/// Finds the feed at an address, which can also be the web page that announces it.
+pub async fn find_feed(client: &Client, url: &str, now: i64) -> Result<String> {
+    let (body, address) = load(client, url).await?;
+    let page = address.clone();
+    let (is_feed, announced) = tokio::task::spawn_blocking(move || {
+        let is_feed = feed::parse(&body, &page, now).is_ok();
+        (is_feed, feed::announced_by(&body, &page))
+    })
+    .await
+    .context("reading the page failed unexpectedly")?;
+    if is_feed {
+        return Ok(url.into());
+    }
+    let feed = String::from(announced.context("there is no feed at this address, and the page announces none")?);
+    fetch(client, &feed, now).await?;
+    Ok(feed)
+}
+
+pub fn client() -> Result<Client> {
     Client::builder()
         .user_agent(concat!("psychicpaper/", env!("CARGO_PKG_VERSION")))
         .connect_timeout(Duration::from_secs(10))
@@ -80,6 +99,14 @@ fn pause_after(earlier_failures: u32, interval: Duration) -> i64 {
 }
 
 async fn fetch(client: &Client, url: &str, now: i64) -> Result<Vec<NewArticle>> {
+    let (body, address) = load(client, url).await?;
+    tokio::task::spawn_blocking(move || feed::parse(&body, &address, now))
+        .await
+        .context("reading the feed failed unexpectedly")?
+}
+
+/// Returns the content, and its address after all redirects.
+async fn load(client: &Client, url: &str) -> Result<(Vec<u8>, Url)> {
     let mut response = client.get(url).send().await.map_err(explain)?;
     ensure!(response.status().is_success(), "HTTP {}", response.status());
 
@@ -92,10 +119,7 @@ async fn fetch(client: &Client, url: &str, now: i64) -> Result<Vec<NewArticle>> 
         body.extend_from_slice(&chunk);
     }
 
-    let address = response.url().clone();
-    tokio::task::spawn_blocking(move || feed::parse(&body, &address, now))
-        .await
-        .context("reading the feed failed unexpectedly")?
+    Ok((body, response.url().clone()))
 }
 
 /// Names the cause in words that can be shown and logged, without the address.
@@ -140,7 +164,9 @@ mod tests {
             .collect();
         db.call(move |tx| {
             tx.execute("DELETE FROM sources", [])?;
-            sources.iter().try_for_each(|(name, url)| db::add_source(tx, name, url))
+            sources
+                .iter()
+                .try_for_each(|(name, url)| db::add_source(tx, name, url).map(drop))
         })
         .await
         .unwrap();
@@ -260,6 +286,27 @@ mod tests {
             assert!(error.contains(expected), "{error}");
             assert!(!error.contains("secret"), "{error}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_feed_is_found_directly_or_through_its_web_page() {
+        let page = r#"<html><link rel="alternate" type="application/rss+xml" href="/feed"></html>"#;
+        let broken = r#"<html><link rel="alternate" type="application/rss+xml" href="/gone"></html>"#;
+        let site = serve(
+            Router::new()
+                .route("/feed", get(|| async { FEED }))
+                .route("/page", get(move || async move { page }))
+                .route("/broken", get(move || async move { broken }))
+                .route("/plain", get(|| async { "<html></html>" })),
+        )
+        .await;
+        let client = client().unwrap();
+        let find = async |path: &str| find_feed(&client, &format!("{site}{path}"), 0).await;
+
+        assert_eq!(find("/feed").await.unwrap(), format!("{site}/feed"));
+        assert_eq!(find("/page").await.unwrap(), format!("{site}/feed"));
+        assert!(find("/plain").await.unwrap_err().to_string().contains("no feed"));
+        assert!(find("/broken").await.unwrap_err().to_string().contains("HTTP 404"));
     }
 
     #[test]

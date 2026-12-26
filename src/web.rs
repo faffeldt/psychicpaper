@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{cmp::Reverse, mem::replace, sync::Arc};
 
 use anyhow::Result;
 use askama::Template;
@@ -18,9 +18,18 @@ use serde::Deserialize;
 use tokio::sync::Notify;
 use url::Url;
 
-use crate::db::{self, Article, Db, Feedback, List, Rating, Source};
+use crate::{
+    agent::{self, Agent},
+    db::{self, Article, ChatEntry, ChatKind, Db, Feedback, List, Rating, Source},
+    rank::Problem,
+};
 
 const PAGE_SIZE: u32 = 200;
+const CHAT_SIZE: u32 = 200;
+const TOP_SCORE: u8 = 75;
+const LOW_SCORE: u8 = 40;
+/// One in this many low articles is shown anyway, so that mistakes of the ranking come to light.
+const CHECKED_SHARE: i64 = 10;
 const SECURITY_POLICY: HeaderValue = HeaderValue::from_static(
     "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; form-action 'self'; \
      base-uri 'none'; frame-ancestors 'none'",
@@ -32,6 +41,10 @@ pub struct App {
     pub timezone: TimeZone,
     /// Asks the collector to check for due sources without waiting for its next round.
     pub wake: Arc<Notify>,
+    /// `None` when ranking is switched off.
+    pub ranking: Option<Problem>,
+    /// `None` when the agent is switched off.
+    pub agent: Option<Agent>,
 }
 
 impl App {
@@ -46,6 +59,9 @@ pub fn router(app: App) -> Router {
         .route("/saved", get(saved))
         .route("/history", get(history))
         .route("/articles", patch(change_articles))
+        .route("/articles/{id}/split", post(split_article))
+        .route("/agent", get(chat).post(send_message))
+        .route("/agent/{id}/undo", post(undo_change))
         .route("/rules", get(rules).post(save_rules))
         .route("/sources", get(sources).post(add_source))
         .route("/sources/{id}/remove", post(remove_source))
@@ -128,20 +144,25 @@ struct ArticlesPage {
     sources: Vec<Source>,
     failing: usize,
     unread: u32,
-    days: Vec<Day>,
+    sections: Vec<Section>,
+    ranking_problem: Option<String>,
     shown: usize,
     more: Option<More>,
 }
 
-struct Day {
-    date: Date,
+struct Section {
     name: String,
+    collapsed: bool,
     articles: Vec<ListedArticle>,
 }
 
 struct ListedArticle {
     article: Article,
     published: Moment,
+    /// Why it is listed where it is.
+    reason: Option<String>,
+    /// More articles that tell the same story.
+    same_story: Vec<Article>,
 }
 
 struct Moment {
@@ -186,6 +207,14 @@ async fn articles_page(
         limit: limit.saturating_add(PAGE_SIZE),
         last_id: last.id,
     });
+    let shown = articles.len();
+    let now = app.now();
+    let is_unread = matches!(list, List::Unread { .. });
+    let sections = match &app.ranking {
+        Some(_) if is_unread => by_score(by_story(articles), &now)?,
+        None if is_unread => by_day(by_story(articles), &now)?,
+        _ => by_day(articles.into_iter().map(|article| (article, vec![])).collect(), &now)?,
+    };
     let page = ArticlesPage {
         path,
         title,
@@ -193,8 +222,9 @@ async fn articles_page(
         failing: failing(&sources),
         unread: sources.iter().map(|source| source.unread).sum(),
         sources,
-        shown: articles.len(),
-        days: by_day(articles, &app.now())?,
+        shown,
+        sections,
+        ranking_problem: app.ranking.filter(|_| is_unread).and_then(|problem| problem.get()),
         more,
     };
     Ok(Html(page.render()?))
@@ -204,9 +234,35 @@ fn failing(sources: &[Source]) -> usize {
     sources.iter().filter(|source| source.last_error.is_some()).count()
 }
 
-fn by_day(articles: Vec<Article>, now: &ZonedDateTime) -> Result<Vec<Day>> {
-    let mut days: Vec<Day> = Vec::new();
+type Story = (Article, Vec<Article>);
+
+/// Puts the best article of each story first, or the one that came first when they are equal.
+fn by_story(articles: Vec<Article>) -> Vec<Story> {
+    let mut stories: Vec<Story> = Vec::new();
     for article in articles {
+        let known = stories.iter_mut().find(|(first, _)| first.story_id == article.story_id);
+        let Some((first, others)) = known else {
+            stories.push((article, vec![]));
+            continue;
+        };
+        let rank = |article: &Article| (score(article), Reverse(article.published_at));
+        if rank(&article) > rank(first) {
+            others.push(replace(first, article));
+        } else {
+            others.push(article);
+        }
+    }
+    stories
+}
+
+fn score(article: &Article) -> Option<u8> {
+    article.verdict.as_ref().map(|verdict| verdict.score)
+}
+
+fn by_day(stories: Vec<Story>, now: &ZonedDateTime) -> Result<Vec<Section>> {
+    let mut days: Vec<Section> = Vec::new();
+    let mut last_date = None;
+    for (article, same_story) in stories {
         let date = local(article.listed_at, now)?.date();
         let published = local(article.published_at, now)?;
         let text = if published.date() == date {
@@ -218,17 +274,60 @@ fn by_day(articles: Vec<Article>, now: &ZonedDateTime) -> Result<Vec<Day>> {
         let article = ListedArticle {
             article,
             published: Moment { at, text },
+            reason: None,
+            same_story,
         };
         match days.last_mut() {
-            Some(day) if day.date == date => day.articles.push(article),
-            _ => days.push(Day {
-                date,
+            Some(day) if last_date == Some(date) => day.articles.push(article),
+            _ => days.push(Section {
                 name: day_name(date, now.date()),
+                collapsed: false,
                 articles: vec![article],
             }),
         }
+        last_date = Some(date);
     }
     Ok(days)
+}
+
+fn by_score(mut stories: Vec<Story>, now: &ZonedDateTime) -> Result<Vec<Section>> {
+    stories.sort_by_key(|(article, _)| Reverse(score(article)));
+    let [mut top, mut unranked, mut middle, mut low] = [
+        ("Top picks", false),
+        ("Not ranked yet", false),
+        ("Worth a look", false),
+        ("Less relevant", true),
+    ]
+    .map(|(name, collapsed)| Section {
+        name: name.into(),
+        collapsed,
+        articles: vec![],
+    });
+    for (article, same_story) in stories {
+        let is_check = article.id % CHECKED_SHARE == 0;
+        let (section, reason) = match &article.verdict {
+            _ if article.story_read => (&mut low, Some("You already read about this.".into())),
+            None => (&mut unranked, None),
+            Some(verdict) => {
+                let reason = format!("{} · {}", verdict.score, verdict.reason);
+                match verdict.score {
+                    TOP_SCORE.. => (&mut top, Some(reason)),
+                    LOW_SCORE.. => (&mut middle, Some(reason)),
+                    _ if is_check => (&mut middle, Some(format!("Shown to check the ranking: {reason}"))),
+                    _ => (&mut low, Some(reason)),
+                }
+            }
+        };
+        section.articles.push(ListedArticle {
+            published: moment(article.published_at, now)?,
+            article,
+            reason,
+            same_story,
+        });
+    }
+    let mut sections = vec![top, unranked, middle, low];
+    sections.retain(|section| !section.articles.is_empty());
+    Ok(sections)
 }
 
 fn local(seconds: i64, now: &ZonedDateTime) -> Result<ZonedDateTime> {
@@ -269,6 +368,7 @@ struct Change {
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Mark {
+    Opened(bool),
     Read(bool),
     Saved(bool),
     Feedback(Option<Feedback>),
@@ -278,12 +378,78 @@ async fn change_articles(State(app): State<App>, Json(change): Json<Change>) -> 
     let now = Timestamp::now().as_second();
     app.db
         .call(move |tx| match change.mark {
+            Mark::Opened(opened) => db::set_opened(tx, &change.ids, opened, now),
             Mark::Read(read) => db::set_read(tx, &change.ids, read, now),
             Mark::Saved(saved) => db::set_saved(tx, &change.ids, saved, now),
             Mark::Feedback(feedback) => db::set_feedback(tx, &change.ids, feedback.as_ref(), now),
         })
         .await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+async fn split_article(State(app): State<App>, Path(id): Path<i64>) -> Result<StatusCode, Failure> {
+    let now = Timestamp::now().as_second();
+    app.db.call(move |tx| db::split_from_story(tx, id, now)).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Template)]
+#[template(path = "agent.html")]
+struct AgentPage {
+    path: &'static str,
+    failing: usize,
+    is_on: bool,
+    is_busy: bool,
+    /// The service stopped before it could answer.
+    is_unanswered: bool,
+    chat: Vec<ChatEntry>,
+}
+
+async fn chat(State(app): State<App>) -> Result<Html<String>, Failure> {
+    // Asked first, so that an answer which arrives in between is never reported as missing.
+    let is_busy = app.agent.as_ref().is_some_and(Agent::is_busy);
+    let (sources, mut chat) = app
+        .db
+        .call(|tx| Ok((db::sources(tx)?, db::chat(tx, CHAT_SIZE)?)))
+        .await?;
+    let last = chat.last().map(|entry| entry.kind);
+    chat.retain(|entry| entry.kind != ChatKind::Tool || entry.change.is_some());
+    let page = AgentPage {
+        path: "/agent",
+        failing: failing(&sources),
+        is_on: app.agent.is_some(),
+        is_busy,
+        is_unanswered: !is_busy && matches!(last, Some(ChatKind::User | ChatKind::Tool)),
+        chat,
+    };
+    Ok(Html(page.render()?))
+}
+
+#[derive(Deserialize)]
+struct Message {
+    message: String,
+}
+
+async fn send_message(State(app): State<App>, Form(form): Form<Message>) -> Result<Response, Failure> {
+    let Some(agent) = &app.agent else {
+        return Ok((StatusCode::CONFLICT, "The agent is switched off.").into_response());
+    };
+    // Browsers send line breaks in forms as CRLF.
+    let message = form.message.replace("\r\n", "\n");
+    let message = message.trim();
+    if !message.is_empty() && !agent.receive(message.into()).await? {
+        let text = "The agent is still busy with your last message. Go back and try again in a moment.";
+        return Ok((StatusCode::CONFLICT, text).into_response());
+    }
+    Ok(Redirect::to("/agent#latest").into_response())
+}
+
+async fn undo_change(State(app): State<App>, Path(id): Path<i64>) -> Result<Redirect, Failure> {
+    let now = Timestamp::now().as_second();
+    app.db.call(move |tx| agent::undo(tx, id, now)).await?;
+    // The change can be the return of a source, which is then due.
+    app.wake.notify_one();
+    Ok(Redirect::to("/agent#latest"))
 }
 
 #[derive(Template)]
@@ -294,6 +460,7 @@ struct RulesPage {
     rules: String,
     rated: u32,
     saved: bool,
+    is_ranking: bool,
 }
 
 #[derive(Deserialize)]
@@ -323,6 +490,7 @@ async fn rules_page(app: &App, saved: bool) -> Result<Html<String>, Failure> {
         rules,
         rated,
         saved,
+        is_ranking: app.ranking.is_some(),
     };
     Ok(Html(page.render()?))
 }
@@ -468,6 +636,8 @@ mod tests {
             db: Db::open(std::path::Path::new(":memory:")).unwrap(),
             timezone: TimeZone::get("Europe/Berlin").unwrap(),
             wake: Arc::default(),
+            ranking: None,
+            agent: None,
         }
     }
 
@@ -476,7 +646,7 @@ mod tests {
             .iter()
             .map(|title| NewArticle {
                 external_id: title.to_string(),
-                url: "https://example.com/article".into(),
+                url: format!("https://example.com/{}", title.replace(' ', "-")),
                 title: title.to_string(),
                 teaser: None,
                 published_at: 1_000_000,
@@ -531,6 +701,9 @@ mod tests {
             rating: None,
             note: None,
             listed_at,
+            story_id: 1,
+            story_read: false,
+            verdict: None,
         };
         let listed = [
             "2026-12-23T08:00:00Z",
@@ -541,7 +714,7 @@ mod tests {
         ];
         let now = local(at("2026-12-23T09:00:00Z"), &app().now()).unwrap();
 
-        let days = by_day(listed.map(|time| article(at(time))).into(), &now).unwrap();
+        let days = by_day(listed.map(|time| (article(at(time)), vec![])).into(), &now).unwrap();
 
         let days: Vec<_> = days
             .iter()
@@ -578,6 +751,150 @@ mod tests {
         let golem = page(&app, "/?source=4").await;
         assert!(!golem.contains("Rust 2.0") && golem.contains("Neue CPU"));
         assert!(golem.contains("<span data-unread>3</span>"));
+    }
+
+    /// Ranks articles and says which ones tell the same story.
+    async fn rank(app: &App, verdicts: &'static [(i64, u8, Option<i64>)]) {
+        app.db
+            .call(move |tx| {
+                for (id, score, same_story_as) in verdicts {
+                    let verdict = db::Verdict {
+                        score: *score,
+                        reason: format!("Reason {id}"),
+                    };
+                    db::record_verdict(tx, *id, &verdict, *same_story_as, "small", 1, 1)?;
+                }
+                Ok(())
+            })
+            .await
+            .unwrap();
+    }
+
+    /// Checks that these texts are on the page, in this order.
+    fn assert_order(page: &str, texts: &[&str]) {
+        let mut rest = page;
+        for text in texts {
+            let at = rest
+                .find(text)
+                .unwrap_or_else(|| panic!("{text} is missing or out of order"));
+            rest = &rest[at + text.len()..];
+        }
+    }
+
+    #[tokio::test]
+    async fn the_best_articles_come_first_and_low_ones_are_collapsed() {
+        let mut app = app();
+        let titles = ["T1", "T2", "T3", "T4", "T5", "T6", "T7", "T8", "T9", "T10"].map(|title| format!("{title}."));
+        collect(&app, GOLEM, &titles.each_ref().map(String::as_str)).await;
+        rank(
+            &app,
+            &[
+                (1, 10, None),
+                (2, 40, None),
+                (3, 74, None),
+                (4, 75, None),
+                (5, 99, None),
+                (10, 5, None),
+            ],
+        )
+        .await;
+
+        let unranked = page(&app, "/").await;
+        assert!(!unranked.contains("Top picks") && !unranked.contains("Reason"));
+
+        app.ranking = Some(Problem::default());
+        let ranked = page(&app, "/").await;
+        assert_order(
+            &ranked,
+            &[
+                "Top picks",
+                "T5.",
+                "T4.",
+                "Not ranked yet",
+                "T9.",
+                "T6.",
+                "Worth a look",
+                "T3.",
+                "T2.",
+            ],
+        );
+        assert_order(
+            &ranked,
+            &[
+                "T10.",
+                "Shown to check the ranking: 5 · Reason 10",
+                "<details",
+                "Less relevant",
+                "T1.",
+            ],
+        );
+    }
+
+    #[tokio::test]
+    async fn a_story_is_listed_once_with_all_its_sources() {
+        let mut app = app();
+        app.ranking = Some(Problem::default());
+        collect(&app, GOLEM, &["First", "Second"]).await;
+        collect(&app, HACKER_NEWS, &["Third"]).await;
+        rank(&app, &[(1, 50, None), (2, 80, Some(1)), (3, 60, Some(1))]).await;
+        let count = async |text: &str| page(&app, "/").await.matches(text).count();
+
+        assert_eq!((count("<article").await, count("data-split").await), (1, 2));
+        assert_order(&page(&app, "/").await, &["Second", "Also in", "Third", "First"]);
+
+        let split = Request::post("/articles/3/split").body(Body::empty()).unwrap();
+        assert_eq!(send(&app, split).await.0, StatusCode::NO_CONTENT);
+        assert_eq!((count("<article").await, count("data-split").await), (2, 1));
+
+        change(&app, r#"{"ids": [1], "read": true}"#, &[]).await;
+        assert_order(
+            &page(&app, "/").await,
+            &["Third", "Less relevant", "Second", "You already read about this."],
+        );
+    }
+
+    #[tokio::test]
+    async fn the_same_link_in_two_sources_is_one_story_even_without_ai() {
+        let app = app();
+        collect(&app, GOLEM, &["Same"]).await;
+        collect(&app, HACKER_NEWS, &["Same", "Other"]).await;
+        let page = page(&app, "/").await;
+        assert_eq!(page.matches("<article").count(), 2);
+        assert_order(&page, &["Same", "Also in", "Same"]);
+    }
+
+    #[tokio::test]
+    async fn changes_by_the_agent_are_shown_and_can_be_undone() {
+        let app = app();
+        assert!(page(&app, "/agent").await.contains("The agent is switched off"));
+
+        let call = |name: &str| crate::ai::Call {
+            name: name.into(),
+            arguments: "{}".into(),
+        };
+        let undo = r#"{"rules":{"before":"Old rules","after":"New rules"}}"#;
+        let (search, set_rules) = (call("search_articles"), call("set_rules"));
+        app.db
+            .call(move |tx| {
+                db::set_rules(tx, "New rules")?;
+                db::say(tx, ChatKind::User, "<b>Hello</b>", 1)?;
+                db::record_call(tx, &search, "internal", None, 1)?;
+                db::record_call(tx, &set_rules, "Done.", Some(("Changed your rules", undo)), 1)
+            })
+            .await
+            .unwrap();
+        let chat = page(&app, "/agent").await;
+        assert!(chat.contains("Changed your rules") && chat.contains("No answer arrived"));
+        assert!(!chat.contains("internal") && !chat.contains("<b>Hello"));
+        assert!(chat.contains(r#"action="/agent/3/undo""#));
+
+        for _ in 0..2 {
+            let undo = Request::post("/agent/3/undo").body(Body::empty()).unwrap();
+            assert_eq!(send(&app, undo).await.0, StatusCode::SEE_OTHER);
+            assert_eq!(app.db.call(db::rules).await.unwrap(), "Old rules");
+        }
+        let chat = page(&app, "/agent").await;
+        assert!(chat.contains("Undone") && !chat.contains("/agent/3/undo"));
     }
 
     #[tokio::test]

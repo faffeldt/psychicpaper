@@ -6,15 +6,19 @@ use std::{
 };
 
 use anyhow::{Context, Result};
+use jiff::Timestamp;
 use rusqlite::{
-    Connection, Transaction, TransactionBehavior, params,
+    Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params,
     types::{FromSql, FromSqlError, FromSqlResult, ValueRef},
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+
+use crate::ai::Call;
 
 const MIGRATIONS: &[&str] = &[
     include_str!("migrations/1_feed.sql"),
     include_str!("migrations/2_feedback.sql"),
+    include_str!("migrations/3_agent.sql"),
 ];
 
 /// One shared connection, so the service can never lock itself out of its own database.
@@ -88,7 +92,7 @@ pub struct NewArticle {
     pub published_at: i64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Rating {
     Interested,
@@ -118,7 +122,7 @@ impl FromSql for Rating {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Feedback {
     pub rating: Rating,
     pub note: Option<String>,
@@ -139,6 +143,18 @@ pub struct Article {
     pub note: Option<String>,
     /// The time this list is sorted by: published, saved or read.
     pub listed_at: i64,
+    /// Articles with the same number tell the same story.
+    pub story_id: i64,
+    /// Whether an article of this story was read already.
+    pub story_read: bool,
+    pub verdict: Option<Verdict>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Verdict {
+    /// 0 to 100, higher is better.
+    pub score: u8,
+    pub reason: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -169,19 +185,28 @@ pub fn sources(tx: &Transaction) -> rusqlite::Result<Vec<Source>> {
 }
 
 /// Adding a known address again renames it, brings it back if it was removed, and collects it right away.
-pub fn add_source(tx: &Transaction, name: &str, url: &str) -> rusqlite::Result<()> {
-    tx.execute(
+pub fn add_source(tx: &Transaction, name: &str, url: &str) -> rusqlite::Result<i64> {
+    tx.query_row(
         "INSERT INTO sources (name, url) VALUES (?1, ?2)
          ON CONFLICT (url) DO UPDATE SET
-             name = excluded.name, failures = 0, last_error = NULL, next_fetch_at = 0, removed_at = NULL",
+             name = excluded.name, failures = 0, last_error = NULL, next_fetch_at = 0, removed_at = NULL
+         RETURNING id",
         params![name, url],
-    )?;
-    Ok(())
+        |row| row.get(0),
+    )
 }
 
 /// Keeps the row, so its saved and read articles stay available.
 pub fn remove_source(tx: &Transaction, id: i64, now: i64) -> rusqlite::Result<()> {
     tx.execute("UPDATE sources SET removed_at = ?2 WHERE id = ?1", params![id, now])?;
+    Ok(())
+}
+
+pub fn restore_source(tx: &Transaction, id: i64) -> rusqlite::Result<()> {
+    tx.execute(
+        "UPDATE sources SET removed_at = NULL, failures = 0, last_error = NULL, next_fetch_at = 0 WHERE id = ?1",
+        [id],
+    )?;
     Ok(())
 }
 
@@ -199,6 +224,7 @@ pub fn due_sources(tx: &Transaction, now: i64) -> rusqlite::Result<Vec<DueSource
 }
 
 /// Returns how many of the articles are new. Known ones get their title, link and teaser refreshed.
+/// A new article joins the story of an article from another source that has the same link.
 pub fn record_success(
     tx: &Transaction,
     source: i64,
@@ -223,6 +249,15 @@ pub fn record_success(
             now
         ])?;
     }
+    tx.execute(
+        "UPDATE articles AS a SET story_id = coalesce(
+             (SELECT o.story_id FROM articles o
+              WHERE rtrim(o.url, '/') = rtrim(a.url, '/') AND o.source_id <> a.source_id AND o.story_id IS NOT NULL
+              ORDER BY o.id LIMIT 1),
+             a.id)
+         WHERE story_id IS NULL",
+        [],
+    )?;
     tx.execute(
         "UPDATE sources SET failures = 0, last_error = NULL, last_success_at = ?2, next_fetch_at = ?3 WHERE id = ?1",
         params![source, now, next_fetch_at],
@@ -251,8 +286,12 @@ pub fn articles(tx: &Transaction, list: List, limit: u32) -> rusqlite::Result<Ve
     tx.prepare(&format!(
         "SELECT a.id, a.url, a.title, a.teaser, s.name, a.published_at, a.read_at IS NOT NULL,
                 a.saved_at IS NOT NULL, a.{listed_at}, f.rating, f.note, s.id,
-                s.removed_at IS NOT NULL
-         FROM articles a JOIN sources s ON s.id = a.source_id LEFT JOIN feedback f ON f.article_id = a.id
+                s.removed_at IS NOT NULL, a.story_id,
+                EXISTS (SELECT 1 FROM articles o WHERE o.story_id = a.story_id AND o.read_at IS NOT NULL),
+                v.score, v.reason
+         FROM articles a JOIN sources s ON s.id = a.source_id
+             LEFT JOIN feedback f ON f.article_id = a.id
+             LEFT JOIN verdicts v ON v.article_id = a.id
          WHERE {filter} AND (?1 IS NULL OR s.id = ?1)
          ORDER BY a.{listed_at} DESC, a.published_at DESC, a.id DESC
          LIMIT ?2"
@@ -272,9 +311,27 @@ pub fn articles(tx: &Transaction, list: List, limit: u32) -> rusqlite::Result<Ve
             note: row.get(10)?,
             source_id: row.get(11)?,
             source_removed: row.get(12)?,
+            story_id: row.get(13)?,
+            story_read: row.get(14)?,
+            verdict: verdict(row, 15)?,
         })
     })?
     .collect()
+}
+
+/// Reads the score and reason from two neighboring columns, which are empty until an article is ranked.
+fn verdict(row: &Row, score: usize) -> rusqlite::Result<Option<Verdict>> {
+    let Some(value) = row.get(score)? else {
+        return Ok(None);
+    };
+    Ok(Some(Verdict {
+        score: value,
+        reason: row.get(score + 1)?,
+    }))
+}
+
+pub fn set_opened(tx: &Transaction, articles: &[i64], opened: bool, now: i64) -> rusqlite::Result<()> {
+    set_mark(tx, "opened_at", articles, opened, now)
 }
 
 pub fn set_read(tx: &Transaction, articles: &[i64], read: bool, now: i64) -> rusqlite::Result<()> {
@@ -319,8 +376,358 @@ pub fn rules(tx: &Transaction) -> rusqlite::Result<String> {
     tx.query_row("SELECT text FROM rules", [], |row| row.get(0))
 }
 
+/// A new version makes the unread articles due for ranking again.
 pub fn set_rules(tx: &Transaction, text: &str) -> rusqlite::Result<()> {
-    tx.execute("UPDATE rules SET text = ?1", [text])?;
+    tx.execute(
+        "UPDATE rules SET text = ?1, version = version + 1 WHERE text <> ?1",
+        [text],
+    )?;
+    Ok(())
+}
+
+/// Makes the article a story of its own, for good.
+pub fn split_from_story(tx: &Transaction, article: i64, now: i64) -> rusqlite::Result<()> {
+    let rest: Option<i64> = tx.query_row(
+        "SELECT min(o.id) FROM articles a JOIN articles o ON o.story_id = a.story_id AND o.id <> a.id WHERE a.id = ?1",
+        [article],
+        |row| row.get(0),
+    )?;
+    tx.execute(
+        "UPDATE articles SET story_id = ?2
+         WHERE story_id = (SELECT story_id FROM articles WHERE id = ?1) AND ?2 IS NOT NULL",
+        params![article, rest],
+    )?;
+    tx.execute(
+        "UPDATE articles SET story_id = id, split_at = ?2 WHERE id = ?1",
+        params![article, now],
+    )?;
+    Ok(())
+}
+
+/// What the ranking knows about me.
+#[derive(Serialize)]
+pub struct Profile {
+    pub rules: String,
+    #[serde(skip)]
+    pub rules_version: i64,
+    pub feedback: Vec<Rated>,
+    pub opened_or_saved: Vec<Headline>,
+}
+
+#[derive(Serialize)]
+pub struct Rated {
+    #[serde(flatten)]
+    pub headline: Headline,
+    pub rating: Rating,
+    pub note: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct Headline {
+    pub source: String,
+    pub title: String,
+}
+
+pub fn profile(tx: &Transaction, max_feedback: u32, max_history: u32) -> rusqlite::Result<Profile> {
+    let (rules, rules_version) = tx.query_row("SELECT text, version FROM rules", [], |row| {
+        Ok((row.get(0)?, row.get(1)?))
+    })?;
+    let feedback = tx
+        .prepare(&format!(
+            "SELECT s.name, {SHORT_TITLE}, f.rating, f.note
+             FROM feedback f JOIN articles a ON a.id = f.article_id JOIN sources s ON s.id = a.source_id
+             ORDER BY f.rated_at DESC, a.id DESC LIMIT ?1"
+        ))?
+        .query_map([max_feedback], |row| {
+            Ok(Rated {
+                headline: headline(row)?,
+                rating: row.get(2)?,
+                note: row.get(3)?,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    let opened_or_saved = tx
+        .prepare(&format!(
+            "SELECT s.name, {SHORT_TITLE}
+             FROM articles a JOIN sources s ON s.id = a.source_id
+             WHERE (a.opened_at IS NOT NULL OR a.saved_at IS NOT NULL)
+                 AND a.id NOT IN (SELECT article_id FROM feedback)
+             ORDER BY max(coalesce(a.opened_at, 0), coalesce(a.saved_at, 0)) DESC, a.id DESC LIMIT ?1"
+        ))?
+        .query_map([max_history], headline)?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(Profile {
+        rules,
+        rules_version,
+        feedback,
+        opened_or_saved,
+    })
+}
+
+/// A feed can send titles of any length, and the AI is paid by length.
+const SHORT_TITLE: &str = "substr(a.title, 1, 200)";
+
+fn headline(row: &Row) -> rusqlite::Result<Headline> {
+    Ok(Headline {
+        source: row.get(0)?,
+        title: row.get(1)?,
+    })
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Candidate {
+    pub id: i64,
+    pub source: String,
+    pub title: String,
+    pub teaser: Option<String>,
+}
+
+/// Unread articles without a verdict for the current rules, newest first.
+pub fn unranked(tx: &Transaction, since: i64, skip: &[i64], limit: u32) -> rusqlite::Result<Vec<Candidate>> {
+    tx.prepare(&format!(
+        "SELECT a.id, s.name, {SHORT_TITLE}, a.teaser
+         FROM articles a JOIN sources s ON s.id = a.source_id LEFT JOIN verdicts v ON v.article_id = a.id
+         WHERE a.read_at IS NULL AND s.removed_at IS NULL AND a.published_at >= ?1
+             AND (v.rules_version IS NULL OR v.rules_version <> (SELECT version FROM rules))
+             AND a.id NOT IN (SELECT value FROM json_each(?2))
+         ORDER BY a.published_at DESC, a.id DESC LIMIT ?3"
+    ))?
+    .query_map(params![since, json_ids(skip), limit], candidate)?
+    .collect()
+}
+
+/// Recent articles that new ones can share a story with.
+pub fn recent(tx: &Transaction, since: i64, except: &[i64], limit: u32) -> rusqlite::Result<Vec<Candidate>> {
+    tx.prepare(&format!(
+        "SELECT a.id, s.name, {SHORT_TITLE}, NULL
+         FROM articles a JOIN sources s ON s.id = a.source_id
+         WHERE a.published_at >= ?1 AND a.id NOT IN (SELECT value FROM json_each(?2))
+         ORDER BY a.published_at DESC, a.id DESC LIMIT ?3"
+    ))?
+    .query_map(params![since, json_ids(except), limit], candidate)?
+    .collect()
+}
+
+fn candidate(row: &Row) -> rusqlite::Result<Candidate> {
+    Ok(Candidate {
+        id: row.get(0)?,
+        source: row.get(1)?,
+        title: row.get(2)?,
+        teaser: row.get(3)?,
+    })
+}
+
+fn json_ids(ids: &[i64]) -> String {
+    serde_json::json!(ids).to_string()
+}
+
+/// Only the first verdict of an article can add it to a story, and never one I took it out of.
+pub fn record_verdict(
+    tx: &Transaction,
+    article: i64,
+    verdict: &Verdict,
+    same_story_as: Option<i64>,
+    model: &str,
+    rules_version: i64,
+    now: i64,
+) -> rusqlite::Result<()> {
+    if let Some(other) = same_story_as {
+        tx.execute(
+            "UPDATE articles SET story_id = (SELECT story_id FROM articles WHERE id = ?2)
+             WHERE story_id = (SELECT story_id FROM articles WHERE id = ?1 AND split_at IS NULL)
+                 AND NOT EXISTS (SELECT 1 FROM verdicts WHERE article_id = ?1)",
+            params![article, other],
+        )?;
+    }
+    tx.execute(
+        "INSERT INTO verdicts (article_id, score, reason, model, rules_version, ranked_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT (article_id) DO UPDATE SET
+             score = excluded.score, reason = excluded.reason, model = excluded.model,
+             rules_version = excluded.rules_version, ranked_at = excluded.ranked_at",
+        params![article, verdict.score, verdict.reason, model, rules_version, now],
+    )?;
+    Ok(())
+}
+
+#[derive(Debug, Serialize)]
+pub struct Found {
+    #[serde(flatten)]
+    pub article: Candidate,
+    pub published_at: Option<Timestamp>,
+    pub read: bool,
+    pub saved: bool,
+    pub verdict: Option<Verdict>,
+    pub feedback: Option<Feedback>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Order {
+    Newest,
+    BestScore,
+    LowestScore,
+}
+
+/// Articles that contain every word in their title, teaser or source.
+pub fn search(tx: &Transaction, words: &str, order: Order, limit: u32) -> rusqlite::Result<Vec<Found>> {
+    let order = match order {
+        Order::Newest => "",
+        Order::BestScore => "v.score DESC NULLS LAST,",
+        Order::LowestScore => "v.score ASC NULLS LAST,",
+    };
+    let words: Vec<_> = words.split_whitespace().map(str::to_ascii_lowercase).collect();
+    tx.prepare(&format!(
+        "SELECT a.id, s.name, {SHORT_TITLE}, a.teaser, a.published_at, a.read_at IS NOT NULL,
+                a.saved_at IS NOT NULL, v.score, v.reason
+         FROM articles a JOIN sources s ON s.id = a.source_id
+             LEFT JOIN verdicts v ON v.article_id = a.id
+         WHERE NOT EXISTS (
+             SELECT 1 FROM json_each(?1) w
+             WHERE instr(lower(concat_ws(' ', a.title, a.teaser, s.name)), w.value) = 0)
+         ORDER BY {order} a.published_at DESC, a.id DESC LIMIT ?2"
+    ))?
+    .query_map(params![serde_json::json!(words).to_string(), limit], |row| {
+        let article = candidate(row)?;
+        Ok(Found {
+            feedback: feedback(tx, article.id)?,
+            article,
+            published_at: Timestamp::from_second(row.get(4)?).ok(),
+            read: row.get(5)?,
+            saved: row.get(6)?,
+            verdict: verdict(row, 7)?,
+        })
+    })?
+    .collect()
+}
+
+pub fn feedback(tx: &Transaction, article: i64) -> rusqlite::Result<Option<Feedback>> {
+    tx.query_row(
+        "SELECT rating, note FROM feedback WHERE article_id = ?1",
+        [article],
+        |row| {
+            Ok(Feedback {
+                rating: row.get(0)?,
+                note: row.get(1)?,
+            })
+        },
+    )
+    .optional()
+}
+
+pub fn title(tx: &Transaction, article: i64) -> rusqlite::Result<Option<String>> {
+    tx.query_row("SELECT title FROM articles WHERE id = ?1", [article], |row| row.get(0))
+        .optional()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ChatKind {
+    User,
+    Agent,
+    Tool,
+    Error,
+}
+
+impl ChatKind {
+    const ALL: [Self; 4] = [Self::User, Self::Agent, Self::Tool, Self::Error];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::User => "user",
+            Self::Agent => "agent",
+            Self::Tool => "tool",
+            Self::Error => "error",
+        }
+    }
+}
+
+impl FromSql for ChatKind {
+    fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
+        let key = value.as_str()?;
+        Self::ALL
+            .into_iter()
+            .find(|kind| kind.key() == key)
+            .ok_or(FromSqlError::InvalidType)
+    }
+}
+
+pub struct ChatEntry {
+    pub id: i64,
+    pub kind: ChatKind,
+    /// What was said, or what the tool answered.
+    pub text: String,
+    pub call: Option<Call>,
+    /// What the tool changed, in words for me.
+    pub change: Option<String>,
+    pub undone: bool,
+}
+
+pub fn say(tx: &Transaction, kind: ChatKind, text: &str, now: i64) -> rusqlite::Result<()> {
+    tx.execute(
+        "INSERT INTO chat (kind, text, created_at) VALUES (?1, ?2, ?3)",
+        params![kind.key(), text, now],
+    )?;
+    Ok(())
+}
+
+/// `change` describes what was changed, and holds what is needed to undo it.
+pub fn record_call(
+    tx: &Transaction,
+    call: &Call,
+    output: &str,
+    change: Option<(&str, &str)>,
+    now: i64,
+) -> rusqlite::Result<()> {
+    let (change, undo) = change.unzip();
+    tx.execute(
+        "INSERT INTO chat (kind, text, tool, arguments, change, undo, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            ChatKind::Tool.key(),
+            output,
+            call.name,
+            call.arguments,
+            change,
+            undo,
+            now
+        ],
+    )?;
+    Ok(())
+}
+
+/// The latest entries, oldest first.
+pub fn chat(tx: &Transaction, limit: u32) -> rusqlite::Result<Vec<ChatEntry>> {
+    tx.prepare(
+        "SELECT * FROM (
+             SELECT id, kind, text, tool, arguments, change, undone_at IS NOT NULL FROM chat ORDER BY id DESC LIMIT ?1
+         ) ORDER BY id",
+    )?
+    .query_map([limit], |row| {
+        let name: Option<String> = row.get(3)?;
+        let arguments: Option<String> = row.get(4)?;
+        Ok(ChatEntry {
+            id: row.get(0)?,
+            kind: row.get(1)?,
+            text: row.get(2)?,
+            call: name.zip(arguments).map(|(name, arguments)| Call { name, arguments }),
+            change: row.get(5)?,
+            undone: row.get(6)?,
+        })
+    })?
+    .collect()
+}
+
+/// How to undo a change, unless that happened already.
+pub fn pending_undo(tx: &Transaction, entry: i64) -> rusqlite::Result<Option<String>> {
+    tx.query_row(
+        "SELECT undo FROM chat WHERE id = ?1 AND undo IS NOT NULL AND undone_at IS NULL",
+        [entry],
+        |row| row.get(0),
+    )
+    .optional()
+}
+
+pub fn set_undone(tx: &Transaction, entry: i64, now: i64) -> rusqlite::Result<()> {
+    tx.execute("UPDATE chat SET undone_at = ?2 WHERE id = ?1", params![entry, now])?;
     Ok(())
 }
 

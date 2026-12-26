@@ -9,10 +9,15 @@
     <label for="rules">What I want to read, in my own words</label>
     <textarea id="rules" name="rules" rows="10">
 {{ rules }}</textarea>
-    <p class="hint">Nothing uses these rules yet. Once AI ranks the articles, they always win over what it learns.</p>
+    {% if is_ranking %}
+    <p class="hint">These rules always win over what the AI learns from your ratings.
+      After a change, all unread articles are ranked again.</p>
+    {% else %}
+    <p class="hint">Nothing uses these rules while the AI ranking is switched off.</p>
+    {% endif %}
     <button class="strong">Save rules</button>
     {% if saved %}<span role="status">Saved.</span>{% endif %}
   </form>
-  <p class="rated">{{ rated }} article{{ rated|pluralize }} rated. About 100 are enough to choose the AI ranking.</p>
+  <p class="rated">{{ rated }} article{{ rated|pluralize }} rated.</p>
 </main>
 {% endblock %}
