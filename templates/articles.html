@@ -26,6 +26,9 @@
   {% let left = queue.left() %}
   <div id="ranking" data-left="{{ left }}">
     <form method="post" action="/rank"><button>Rank again</button></form>
+    <form method="post" action="/rank/cancel" data-cancel{% if !queue.can_cancel %} hidden{% endif %}>
+      <button title="Articles that are not ranked again yet keep their score">Cancel</button>
+    </form>
     {% if left > 0 %}
     <details class="queue">
       <summary>

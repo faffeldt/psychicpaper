@@ -493,6 +493,13 @@ pub fn rank_again(tx: &Transaction) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// Keeps the verdicts there are, as if they were made for the current rules.
+/// Articles without any verdict are still due.
+pub fn cancel_ranking(tx: &Transaction) -> rusqlite::Result<()> {
+    tx.execute("UPDATE verdicts SET rules_version = (SELECT version FROM rules)", [])?;
+    Ok(())
+}
+
 /// Unread articles without a verdict for the current rules.
 const UNRANKED: &str =
     "FROM articles a JOIN sources s ON s.id = a.source_id LEFT JOIN verdicts v ON v.article_id = a.id
@@ -501,6 +508,12 @@ const UNRANKED: &str =
 
 pub fn unranked_count(tx: &Transaction, since: i64) -> rusqlite::Result<u32> {
     tx.query_row(&format!("SELECT count(*) {UNRANKED}"), [since], |row| row.get(0))
+}
+
+/// Whether an article that is due has an older verdict to fall back to.
+pub fn can_cancel_ranking(tx: &Transaction, since: i64) -> rusqlite::Result<bool> {
+    let sql = format!("SELECT EXISTS (SELECT 1 {UNRANKED} AND v.article_id IS NOT NULL)");
+    tx.query_row(&sql, [since], |row| row.get(0))
 }
 
 /// How many articles got a verdict for the current rules since then.

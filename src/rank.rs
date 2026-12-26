@@ -86,6 +86,7 @@ pub struct Ranking {
     /// `None` while there is nothing to do, and during a pause after a failure.
     run: Arc<Mutex<Option<Run>>>,
     wake: Arc<Notify>,
+    cancel: Arc<Notify>,
 }
 
 #[derive(Clone)]
@@ -116,6 +117,11 @@ impl Ranking {
     pub fn wake(&self) {
         self.wake.notify_one();
     }
+
+    /// Drops the request that is on its way. Without one there is nothing to do.
+    pub fn cancel(&self) {
+        self.cancel.notify_waiters();
+    }
 }
 
 pub struct Ranker {
@@ -132,7 +138,10 @@ impl Ranker {
         let mut skip = HashSet::new();
         let mut pause = FIRST_PAUSE;
         loop {
-            let result = self.rank_due(&mut skip, Timestamp::now().as_second()).await;
+            let result = tokio::select! {
+                result = self.rank_due(&mut skip, Timestamp::now().as_second()) => result,
+                () = self.ranking.cancel.notified() => Ok(()),
+            };
             self.ranking.set_run(None);
             let wait = match result {
                 Ok(()) => {
@@ -493,6 +502,50 @@ mod tests {
         ranker.db.call(db::rank_again).await.unwrap();
         let done = ranker.db.call(|tx| db::ranked_count(tx, NOW)).await.unwrap();
         assert_eq!(done, 0, "a new ranking starts from zero");
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_ranking_stops_at_once_and_keeps_the_old_scores() {
+        // The request never gets as far as the provider.
+        let (ai, _) = fake::provider(Key::Command("sleep 60".into()), |_, _| String::new()).await;
+        let (ranker, _) = ranker(|_, request| score_all(request, 50)).await;
+        let now = Timestamp::now().as_second();
+        collect_at(&ranker, GOLEM, &["Old"], now).await;
+        ranker.rank_due(&mut HashSet::new(), now).await.unwrap();
+        collect_at(&ranker, GOLEM, &["New"], now).await;
+        ranker.db.call(db::rank_again).await.unwrap();
+
+        let (db, ranking) = (ranker.db.clone(), ranker.ranking.clone());
+        ranking.set_run(None);
+        let cancelled = async {
+            while ranking.current().is_none() {
+                sleep(Duration::from_millis(5)).await;
+            }
+            assert!(db.call(|tx| db::can_cancel_ranking(tx, 0)).await.unwrap());
+            db.call(db::cancel_ranking).await.unwrap();
+            ranking.cancel();
+            while ranking.current().is_some() {
+                sleep(Duration::from_millis(5)).await;
+            }
+        };
+        let slow = Ranker {
+            db: db.clone(),
+            ai,
+            model: "small".into(),
+            ranking: ranking.clone(),
+        };
+        tokio::select! {
+            () = slow.run() => {}
+            result = timeout(Duration::from_secs(5), cancelled) => result.unwrap(),
+        }
+        assert_eq!(scores(&ranker).await, [Some(50), None]);
+        let due = db.call(|tx| db::unranked(tx, 0, &[], 10)).await.unwrap();
+        assert_eq!(
+            due.iter().map(|article| article.id).collect::<Vec<_>>(),
+            [2],
+            "new ones are still ranked"
+        );
+        assert!(!db.call(|tx| db::can_cancel_ranking(tx, 0)).await.unwrap());
     }
 
     #[tokio::test]
