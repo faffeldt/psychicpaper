@@ -46,11 +46,14 @@ async fn run() -> Result<()> {
                 db: db.clone(),
                 ai: ai.clone(),
                 model,
-                problem: rank::Problem::default(),
+                ranking: rank::Ranking::default(),
             });
             let agent = config
                 .chat_model
-                .map(|model| agent::Agent::new(db.clone(), ai, model, wake.clone()))
+                .map(|model| {
+                    let ranking = ranker.as_ref().map(|ranker| ranker.ranking.clone());
+                    agent::Agent::new(db.clone(), ai, model, wake.clone(), ranking)
+                })
                 .transpose()?;
             (ranker, agent)
         }
@@ -60,7 +63,7 @@ async fn run() -> Result<()> {
         db: db.clone(),
         timezone: config.timezone,
         wake: wake.clone(),
-        ranking: ranker.as_ref().map(|ranker| ranker.problem.clone()),
+        ranking: ranker.as_ref().map(|ranker| ranker.ranking.clone()),
         agent,
     };
     let ranking = async {

@@ -45,10 +45,12 @@ export PSYCHICPAPER_AI_KEY_COMMAND='pi auth print-bearer-token --provider openai
 The container image does not include pi, so it needs a key.
 
 - **Ranking** scores unread articles of the last 14 days, based on your rules, your ratings, and what you opened or saved.
+  New ratings count for articles ranked after them. "Rank again" on the daily page, or asking the agent,
+  applies them to all unread ones.
   Low ones are collapsed, never hidden. About one in ten of them is shown anyway, to check the ranking.
   Each article also gets up to three topic tags from a fixed list.
-- **The agent** changes rules, ratings and sources when you ask for it, and explains scores.
-  Every change is listed in the chat and can be undone.
+- **The agent** changes rules, ratings and sources, starts a new ranking when you ask for it, and explains scores.
+  Every change of these is listed in the chat and can be undone.
 - **What leaves your server:** rules, ratings with notes, chat messages, the names and hosts of your sources,
   and titles and teasers of articles. Never the full address of a source, unless you write it in the chat.
 

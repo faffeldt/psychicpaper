@@ -21,6 +21,15 @@
   <p class="notice error">Ranking is paused: {{ problem }}. New articles stay unranked until it works again.</p>
   {% endif %}
 
+  {% if let Some(unranked) = unranked %}
+  {% if shown > 0 %}
+  <form id="ranking" method="post" action="/rank" data-unranked="{{ unranked }}">
+    <button>Rank again</button>
+    <p role="status">{% if *unranked > 0 %}{{ unranked }} article{{ unranked|pluralize }} waiting to be ranked{% endif %}</p>
+  </form>
+  {% endif %}
+  {% endif %}
+
   {% for section in sections %}
   {% if section.collapsed %}
   <details class="section">

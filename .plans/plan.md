@@ -76,7 +76,7 @@ They become the test set for phase 3.
 Built:
 
 - Unread articles are scored in batches of 40, based on rules, ratings, and what was opened or saved.
-  A change of the rules scores them again.
+  A change of the rules scores them again, and so does a button or the agent.
 - Each score is stored with its reason, model and rules version.
 - Daily page: top picks, not ranked yet, worth a look, then collapsed low-ranked articles.
   About one in ten low ones is shown anyway as a check.
