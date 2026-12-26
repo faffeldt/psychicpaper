@@ -29,6 +29,27 @@ const MAX_RECENT: u32 = 150;
 const MAX_FEEDBACK: u32 = 200;
 const MAX_HISTORY: u32 = 100;
 
+/// The AI can only choose from these, as it would otherwise invent new names for every batch.
+const TAGS: [&str; 16] = [
+    "AI",
+    "Cloud",
+    "Programming",
+    "Open source",
+    "Security",
+    "Privacy",
+    "Hardware",
+    "Internet",
+    "Science",
+    "Space",
+    "Energy",
+    "Mobility",
+    "Gaming",
+    "Business",
+    "Politics",
+    "Culture",
+];
+const MAX_TAGS: usize = 3;
+
 const INSTRUCTIONS: &str = "\
 You sort the news for one reader. The input is JSON.
 
@@ -46,6 +67,9 @@ What you know about the reader, strongest first:
 Generalize from the feedback, but do not stretch one rating over a whole field.
 
 `reason`: why this score, for the reader, in at most 12 words of plain English. Address the reader as \"you\".
+
+`tags`: the main topics of the article, at most 3, most important first. Usually one or two are enough.
+Judge the article itself, not its source or this reader. Leave it empty when no tag fits.
 
 `same_story_as`: the ID of another article in `articles` or `recent` that reports the same event or announcement,
 otherwise null. A shared topic, company or product is not enough. When in doubt, use null.
@@ -145,6 +169,7 @@ impl Ranker {
                     let verdict = Verdict {
                         score: score.score,
                         reason: score.reason,
+                        tags: score.tags,
                     };
                     db::record_verdict(tx, score.id, &verdict, score.same_story_as, &model, rules_version, now)?;
                 }
@@ -166,6 +191,7 @@ struct Score {
     id: i64,
     score: u8,
     reason: String,
+    tags: Vec<String>,
     same_story_as: Option<i64>,
 }
 
@@ -176,9 +202,10 @@ fn answer_format() -> Value {
             "id": {"type": "integer"},
             "reason": {"type": "string"},
             "score": {"type": "integer"},
+            "tags": {"type": "array", "items": {"type": "string", "enum": TAGS}},
             "same_story_as": {"type": ["integer", "null"]},
         },
-        "required": ["id", "reason", "score", "same_story_as"],
+        "required": ["id", "reason", "score", "tags", "same_story_as"],
         "additionalProperties": false,
     });
     let schema = json!({
@@ -200,8 +227,10 @@ fn read_scores(answer: &str, batch: &[Candidate], recent: &[Candidate]) -> Optio
     }
     let known = |id: &i64| asked.contains(id) || recent.iter().any(|article| article.id == *id);
     for score in &mut scores {
-        // A made-up story costs the grouping, but the score is still good.
+        // A made-up story or tag gets lost, but the score is still good.
         score.same_story_as = score.same_story_as.filter(known);
+        score.tags.retain(|tag| TAGS.contains(&tag.as_str()));
+        score.tags.truncate(MAX_TAGS);
     }
     Some(scores)
 }
@@ -284,7 +313,7 @@ mod tests {
     }
 
     fn score(id: i64, score: i64, same_story_as: Option<i64>) -> Value {
-        json!({"id": id, "score": score, "reason": "Because", "same_story_as": same_story_as})
+        json!({"id": id, "score": score, "reason": "Because", "tags": [], "same_story_as": same_story_as})
     }
 
     fn answer(scores: &[Value]) -> String {
@@ -415,6 +444,20 @@ mod tests {
         let scores = read(&[score(2, 50, Some(3)), score(1, 50, Some(99))]).unwrap();
         let stories: Vec<_> = scores.iter().map(|score| score.same_story_as).collect();
         assert_eq!(stories, [Some(3), None]);
+    }
+
+    #[tokio::test]
+    async fn articles_get_only_known_tags() {
+        let (ranker, _) = ranker(|_, _| {
+            let mut score = score(1, 50, None);
+            score["tags"] = json!(["Open source", "Quantum cats", "AI", "Cloud", "Security"]);
+            answer(&[score])
+        })
+        .await;
+        collect(&ranker, GOLEM, &["One"]).await;
+        rank(&ranker).await;
+        let verdict = unread(&ranker).await.remove(0).verdict.unwrap();
+        assert_eq!(verdict.tags, ["Open source", "AI", "Cloud"]);
     }
 
     #[tokio::test]
