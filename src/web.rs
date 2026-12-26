@@ -67,6 +67,7 @@ pub fn router(app: App) -> Router {
         .route("/sources/{id}/remove", post(remove_source))
         .route("/assets/style.css", get(style))
         .route("/assets/app.js", get(script))
+        .route("/assets/theme.js", get(theme_script))
         .route("/assets/favicon.svg", get(favicon))
         .route("/health", get(health))
         .fallback(not_found)
@@ -601,6 +602,10 @@ async fn style() -> impl IntoResponse {
 
 async fn script() -> impl IntoResponse {
     asset("text/javascript; charset=utf-8", include_str!("../assets/app.js"))
+}
+
+async fn theme_script() -> impl IntoResponse {
+    asset("text/javascript; charset=utf-8", include_str!("../assets/theme.js"))
 }
 
 async fn favicon() -> impl IntoResponse {
