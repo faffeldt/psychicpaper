@@ -296,14 +296,29 @@ details.section > summary {
   margin-top: 1rem;
 }
 
-#ranking {
+.toolbar {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 0 1rem;
+  gap: 0 0.75rem;
   margin-top: 0.75rem;
   color: var(--muted);
   font-size: 0.875rem;
+}
+
+#check, #ranking {
+  display: contents;
+}
+
+/* The buttons come first, then what they started. */
+.toolbar [role="status"], .queue {
+  order: 1;
+}
+
+.toolbar [role="status"] {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
 }
 
 .queue[open] {

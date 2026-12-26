@@ -80,6 +80,48 @@ async function followAgent() {
   document.querySelector("#send")?.removeAttribute("disabled");
 }
 
+async function loadPart(selector) {
+  const response = await fetch("/?limit=1");
+  if (!response.ok) throw new Error(`GET / answered ${response.status}`);
+  return new DOMParser().parseFromString(await response.text(), "text/html").querySelector(selector);
+}
+
+function linkTo(href, text) {
+  const link = document.createElement("a");
+  link.href = href;
+  link.textContent = text;
+  return link;
+}
+
+/** The list stays as it is until I ask for the new articles. */
+async function checkSources(button) {
+  const check = button.closest("#check");
+  const status = check.querySelector("[role=status]");
+  const spinner = document.createElement("span");
+  spinner.className = "spinner";
+  button.disabled = true;
+  status.replaceChildren(spinner, "Checking the sources…");
+  try {
+    const response = await fetch("/sources/check", { method: "POST" });
+    if (response.status !== 204) throw new Error(`POST /sources/check answered ${response.status}`);
+    let now;
+    do {
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      now = (await loadPart("#check")).dataset;
+    } while (now.due !== "0");
+    const found = now.newest - check.dataset.newest;
+    const news = found === 1 ? "1 new article." : `${found || "No"} new articles.`;
+    status.replaceChildren(`${news} `);
+    if (found) status.append(linkTo(location.pathname + location.search, "Show"), " ");
+    if (now.failing !== "0") status.append(linkTo("/sources", `${now.failing} failing`));
+  } catch (error) {
+    console.error(error);
+    status.textContent = "The check did not work. Try again in a moment.";
+  } finally {
+    button.disabled = false;
+  }
+}
+
 /** Shows the progress of the ranking. The list stays as it is until I ask for the new one. */
 async function followRanking() {
   const ranking = document.querySelector("#ranking");
@@ -89,10 +131,7 @@ async function followRanking() {
   while (ranking.dataset.left !== "0") {
     await new Promise((resolve) => setTimeout(resolve, 2000));
     try {
-      const response = await fetch("/?limit=1");
-      if (!response.ok) continue;
-      const page = new DOMParser().parseFromString(await response.text(), "text/html");
-      const next = page.querySelector("#ranking");
+      const next = await loadPart("#ranking");
       ranking.dataset.left = next?.dataset.left ?? "0";
       cancel.hidden = next?.querySelector("[data-cancel]").hidden ?? true;
       // Only the content changes, so an open queue stays open and keeps its place.
@@ -105,9 +144,7 @@ async function followRanking() {
     }
   }
   queue.remove();
-  const show = document.createElement("a");
-  show.href = location.pathname + location.search;
-  show.textContent = "Show the new order";
+  const show = linkTo(location.pathname + location.search, "Show the new order");
   ranking.querySelector("[role=status]").replaceChildren("Ranking is done. ", show);
 }
 
@@ -155,6 +192,8 @@ document.addEventListener("click", (event) => {
   } else if (button?.dataset.rate) {
     const rating = article.dataset.rating === button.dataset.rate ? "" : button.dataset.rate;
     attempt(() => rate(article, rating));
+  } else if (button?.dataset.check !== undefined) {
+    checkSources(button);
   } else if (button?.dataset.markAll !== undefined) {
     attempt(markAll);
   }

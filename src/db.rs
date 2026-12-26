@@ -213,6 +213,17 @@ pub fn restore_source(tx: &Transaction, id: i64) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// Makes every source due. Failing ones keep their count, so their next pause is still a long one.
+pub fn check_sources(tx: &Transaction) -> rusqlite::Result<()> {
+    tx.execute("UPDATE sources SET next_fetch_at = 0", [])?;
+    Ok(())
+}
+
+/// Grows by one with each new article.
+pub fn newest_article(tx: &Transaction) -> rusqlite::Result<i64> {
+    tx.query_row("SELECT coalesce(max(id), 0) FROM articles", [], |row| row.get(0))
+}
+
 pub fn due_sources(tx: &Transaction, now: i64) -> rusqlite::Result<Vec<DueSource>> {
     tx.prepare("SELECT id, name, url, failures FROM sources WHERE removed_at IS NULL AND next_fetch_at <= ?1")?
         .query_map([now], |row| {

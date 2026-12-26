@@ -60,7 +60,7 @@ The container image does not include pi, so it needs a key.
 |---|---|---|
 | `PSYCHICPAPER_LISTEN` | `127.0.0.1:8080`, in the container `0.0.0.0:8080` | Address and port to listen on |
 | `PSYCHICPAPER_DB` | `psychicpaper.db`, in the container `/data/psychicpaper.db` | SQLite file, created on first start |
-| `PSYCHICPAPER_INTERVAL_MINUTES` | `120` | Time between two checks of a source, a change applies after its next check |
+| `PSYCHICPAPER_INTERVAL_MINUTES` | `120` | Time between two checks of a source, a change applies after its next check. A button on the daily page checks all of them right away |
 | `PSYCHICPAPER_AI_RANKING_MODEL` | none | Model that scores, tags and groups articles, ranking is off without it |
 | `PSYCHICPAPER_AI_CHAT_MODEL` | none | Model for the agent, the agent is off without it |
 | `PSYCHICPAPER_AI_KEY` | none | Key for the AI provider |
