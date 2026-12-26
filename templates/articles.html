@@ -21,13 +21,20 @@
   <p class="notice error">Ranking is paused: {{ problem }}. New articles stay unranked until it works again.</p>
   {% endif %}
 
+  {% if let List::Unread { .. } = list %}
+  {% if !sources.is_empty() %}
+  <div class="toolbar">
+  <div id="check" data-due="{{ due }}" data-newest="{{ newest }}" data-failing="{{ failing }}">
+    <button type="button" data-check>Check for new articles</button>
+    <p role="status"></p>
+  </div>
   {% if let Some(queue) = queue %}
   {% if shown > 0 %}
   {% let left = queue.left() %}
   <div id="ranking" data-left="{{ left }}">
     <form method="post" action="/rank"><button>Rank again</button></form>
     <form method="post" action="/rank/cancel" data-cancel{% if !queue.can_cancel %} hidden{% endif %}>
-      <button title="Articles that are not ranked again yet keep their score">Cancel</button>
+      <button title="Articles that are not ranked again yet keep their score">Cancel ranking</button>
     </form>
     {% if left > 0 %}
     <details class="queue">
@@ -57,6 +64,9 @@
     </details>
     {% endif %}
     <p role="status"></p>
+  </div>
+  {% endif %}
+  {% endif %}
   </div>
   {% endif %}
   {% endif %}

@@ -67,6 +67,7 @@ pub fn router(app: App) -> Router {
         .route("/agent/{id}/undo", post(undo_change))
         .route("/rules", get(rules).post(save_rules))
         .route("/sources", get(sources).post(add_source))
+        .route("/sources/check", post(check_sources))
         .route("/sources/{id}/remove", post(remove_source))
         .route("/assets/style.css", get(style))
         .route("/assets/app.js", get(script))
@@ -150,6 +151,9 @@ struct ArticlesPage {
     failing: usize,
     unread: u32,
     sections: Vec<Section>,
+    /// How many sources are being checked right now.
+    due: usize,
+    newest: i64,
     /// `None` where the page has no ranking.
     queue: Option<Queue>,
     ranking_problem: Option<String>,
@@ -244,12 +248,13 @@ async fn articles_page(
     let is_unread = matches!(list, List::Unread { .. });
     let ranking = app.ranking.filter(|_| is_unread);
     let (queued_at, queue_ranking) = (now.timestamp().as_second(), ranking.clone());
-    let (sources, mut articles, queue) = app
+    let (sources, mut articles, newest, queue) = app
         .db
         .call(move |tx| {
             Ok((
                 db::sources(tx)?,
                 db::articles(tx, list, one_extra)?,
+                db::newest_article(tx)?,
                 queue_ranking
                     .map(|ranking| Queue::load(tx, &ranking, queued_at))
                     .transpose()?,
@@ -273,6 +278,11 @@ async fn articles_page(
         title,
         list,
         failing: failing(&sources),
+        due: sources
+            .iter()
+            .filter(|source| source.next_fetch_at <= queued_at)
+            .count(),
+        newest,
         unread: sources.iter().map(|source| source.unread).sum(),
         sources,
         shown,
@@ -659,6 +669,12 @@ fn check_source(form: &SourceForm) -> Result<(String, String), FormError> {
     Ok((name.into(), url.into()))
 }
 
+async fn check_sources(State(app): State<App>) -> Result<StatusCode, Failure> {
+    app.db.call(db::check_sources).await?;
+    app.wake.notify_one();
+    Ok(StatusCode::NO_CONTENT)
+}
+
 async fn remove_source(State(app): State<App>, Path(id): Path<i64>) -> Result<Redirect, Failure> {
     let now = Timestamp::now().as_second();
     app.db.call(move |tx| db::remove_source(tx, id, now)).await?;
@@ -856,6 +872,26 @@ mod tests {
         assert_eq!(send(&app, cancel).await.0, StatusCode::SEE_OTHER);
         let unread = page(&app, "/").await;
         assert!(!unread.contains("waiting to be ranked") && unread.contains("50 · Because"));
+    }
+
+    #[tokio::test]
+    async fn all_sources_can_be_checked_right_away() {
+        let app = app();
+        let next_check = Timestamp::now().as_second() + 1000;
+        let postpone = move |tx: &Transaction| tx.execute("UPDATE sources SET next_fetch_at = ?1", [next_check]);
+        app.db.call(postpone).await.unwrap();
+        assert!(page(&app, "/").await.contains(r#"data-due="0" data-newest="0""#));
+
+        let request = Request::post("/sources/check").body(Body::empty()).unwrap();
+        assert_eq!(send(&app, request).await.0, StatusCode::NO_CONTENT);
+        tokio::time::timeout(std::time::Duration::from_secs(1), app.wake.notified())
+            .await
+            .expect("the collector is asked to start");
+        assert!(page(&app, "/").await.contains(r#"data-due="6""#));
+
+        collect(&app, GOLEM, &["Neue CPU", "Neue GPU"]).await;
+        app.db.call(postpone).await.unwrap();
+        assert!(page(&app, "/").await.contains(r#"data-due="0" data-newest="2""#));
     }
 
     #[tokio::test]
