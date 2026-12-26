@@ -33,7 +33,7 @@ Without that data, the page falls back to newest first.
 - Collect on a schedule (default: every 2 hours)
 - Retry a failing source after 5 minutes, then double the pause each time, up to once a day
 - Daily page: unread articles by day, newest first, filter per source with unread counts
-- Mark as read (one, or all shown), undo, history
+- The daily page works like an inbox: opening an article or marking it as read moves it to the history, with undo
 - Save, and a saved page
 - Sources page: add, remove, see errors
 - Container image, health check, clean shutdown, settings through environment variables

@@ -1,6 +1,5 @@
 "use strict";
 
-let undoable = [];
 let lastAction = Promise.resolve();
 
 async function change(articles, fields) {
@@ -20,6 +19,24 @@ async function mark(articles, field, value) {
     article.dataset[field] = value;
     if (field === "read") countUnread(article.dataset.source, value ? -1 : 1);
   }
+  for (const count of document.querySelectorAll("[data-count]")) {
+    count.textContent = count.closest("details").querySelectorAll('article[data-read="false"]').length;
+  }
+}
+
+/** Unread and History are separate lists, so an article leaves the one it is in. */
+async function move(articles, read) {
+  const moved = articles.filter((article) => article.dataset.read !== String(read));
+  await mark(moved, "read", read);
+  if (!moved.length || moved.some(isShown)) return;
+  if (moved.some((article) => article.contains(document.activeElement))) {
+    focusArticle(neighbour("next") ?? neighbour("previous"));
+  }
+  const undo = document.createElement("button");
+  undo.type = "button";
+  undo.textContent = "Undo";
+  undo.addEventListener("click", () => attempt(() => mark(moved, "read", !read)));
+  return [read ? "Moved to History." : "Moved to Unread.", undo];
 }
 
 function countUnread(source, difference) {
@@ -34,7 +51,7 @@ function wholeStory(article) {
 }
 
 function isShown(article) {
-  return !article.closest("details:not([open])");
+  return article.checkVisibility();
 }
 
 async function split(id) {
@@ -63,17 +80,9 @@ async function followAgent() {
   document.querySelector("#send")?.removeAttribute("disabled");
 }
 
-async function markAll(button, undo) {
-  if (undo) {
-    await mark(undoable, "read", false);
-    undoable = [];
-  } else {
-    const unread = [...document.querySelectorAll('[data-id][data-read="false"]')].filter(isShown);
-    if (!unread.length) return "Everything shown is already read.";
-    await mark(unread, "read", true);
-    undoable = unread;
-  }
-  button.dataset.markAll = undoable.length ? "done" : "";
+async function markAll() {
+  const unread = [...document.querySelectorAll('[data-id][data-read="false"]')].filter(isShown);
+  return unread.length ? move(unread, true) : "Everything shown is already read.";
 }
 
 async function rate(article, rating) {
@@ -95,7 +104,7 @@ function attempt(action) {
   lastAction = lastAction.then(async () => {
     try {
       const hint = await action();
-      if (hint) message.textContent = hint;
+      if (hint) message.replaceChildren(...[hint].flat());
     } catch (error) {
       console.error(error);
       message.textContent = "That change was not saved. Check the connection and try again.";
@@ -109,23 +118,24 @@ document.addEventListener("click", (event) => {
   if (button?.dataset.mark) {
     const field = button.dataset.mark;
     const value = article.dataset[field] === "false";
-    attempt(() => mark(field === "read" ? wholeStory(article) : [article], field, value));
+    attempt(() => (field === "read" ? move(wholeStory(article), value) : mark([article], field, value)));
   } else if (button?.dataset.split !== undefined) {
     attempt(() => split(button.closest("[data-id]").dataset.id));
   } else if (button?.dataset.rate) {
     const rating = article.dataset.rating === button.dataset.rate ? "" : button.dataset.rate;
     attempt(() => rate(article, rating));
   } else if (button?.dataset.markAll !== undefined) {
-    const undo = undoable.length > 0;
-    attempt(() => markAll(button, undo));
+    attempt(markAll);
   }
 });
 
 // What I open teaches the ranking what I like. A middle click only sends "auxclick".
 for (const type of ["click", "auxclick"]) {
   document.addEventListener(type, (event) => {
-    const article = event.target.closest("a[target]")?.closest("[data-id]");
-    if (article && event.button !== 2) change([article], { opened: true }).catch(console.error);
+    const opened = event.target.closest("a[target]")?.closest("[data-id]");
+    if (!opened || event.button > 1) return;
+    change([opened], { opened: true }).catch(console.error);
+    attempt(() => move(wholeStory(opened.closest("article")), true));
   });
 }
 
