@@ -15,6 +15,7 @@ use crate::{
     ai::{Ai, Call},
     collect,
     db::{self, ChatEntry, ChatKind, Db, Feedback, Order, Rating},
+    rank::{RANKED_AGE, Ranking},
 };
 
 /// The AI can look something up, act on it and explain the result, but it cannot go on forever.
@@ -32,6 +33,9 @@ What you can do:
   Send the complete new text. Keep everything the reader did not ask to change word for word, and keep it short.
   Every unread article is then scored again, which takes a few minutes.
 - An opinion on one certain article: find it with search_articles, then use rate_article.
+  A rating only counts for articles that are scored after it.
+- Score all unread articles again with rank_again, but only when the reader asks for it.
+  It takes a few minutes. After set_rules it happens on its own.
 - Add and remove sources.
 - Explain scores and find articles with search_articles.
 
@@ -52,18 +56,21 @@ pub struct Agent {
     client: Client,
     /// Asks the collector to check a new source right away.
     wake: Arc<Notify>,
+    /// `None` when ranking is switched off.
+    ranking: Option<Ranking>,
     /// One answer at a time, so each one knows about the changes of the one before.
     turn: Arc<Semaphore>,
 }
 
 impl Agent {
-    pub fn new(db: Db, ai: Ai, model: String, wake: Arc<Notify>) -> Result<Self> {
+    pub fn new(db: Db, ai: Ai, model: String, wake: Arc<Notify>, ranking: Option<Ranking>) -> Result<Self> {
         Ok(Self {
             db,
             ai,
             model,
             client: collect::client()?,
             wake,
+            ranking,
             turn: Arc::new(Semaphore::new(1)),
         })
     }
@@ -127,10 +134,12 @@ impl Agent {
                 .find_source(&url, chat)
                 .await
                 .map(|url| Tool::AddSource { name, url }),
+            Ok(Tool::RankAgain {}) if self.ranking.is_none() => Err("Error: ranking is switched off.".into()),
             tool => tool,
         };
         let now = Timestamp::now().as_second();
         let added = matches!(tool, Ok(Tool::AddSource { .. }));
+        let rank_again = matches!(tool, Ok(Tool::RankAgain {}));
         self.db
             .call(move |tx| {
                 let outcome = match tool {
@@ -146,6 +155,9 @@ impl Agent {
             .await?;
         if added {
             self.wake.notify_one();
+        }
+        if let Some(ranking) = self.ranking.as_ref().filter(|_| rank_again) {
+            ranking.wake();
         }
         Ok(())
     }
@@ -247,6 +259,7 @@ enum Tool {
     SetRules {
         text: String,
     },
+    RankAgain {},
     AddSource {
         name: String,
         url: String,
@@ -302,6 +315,7 @@ fn tools() -> Value {
             "Replaces the reader's rules.",
             json!({"text": {"type": "string"}}),
         ),
+        tool("rank_again", "Scores all unread articles again.", json!({})),
         tool(
             "add_source",
             "Adds a source, after checking that it has a feed.",
@@ -385,6 +399,11 @@ impl Tool {
                 db::set_rules(tx, &after)?;
                 let text = format!("Changed your rules\n{}", difference(&before, &after));
                 Outcome::changed(text, Undo::Rules { before, after })
+            }
+            Self::RankAgain {} => {
+                db::rank_again(tx)?;
+                let count = db::unranked_count(tx, now - RANKED_AGE)?;
+                Outcome::only(format!("Started, {count} articles are waiting to be scored."))
             }
             Self::AddSource { name, url } => {
                 let name = name.trim();
@@ -476,7 +495,10 @@ mod tests {
         db.call(move |tx| db::record_success(tx, GOLEM, &[article], 100, 200))
             .await
             .unwrap();
-        (Agent::new(db, ai, "large".into(), Arc::default()).unwrap(), requests)
+        (
+            Agent::new(db, ai, "large".into(), Arc::default(), Some(Ranking::default())).unwrap(),
+            requests,
+        )
     }
 
     /// Sends a message and waits for the answer.
@@ -589,6 +611,37 @@ mod tests {
 
         undo_last_change(&agent).await;
         assert_eq!(agent.db.call(|tx| db::feedback(tx, 1)).await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn unread_articles_can_be_ranked_again() {
+        let again = fake::call("rank_again", json!({}));
+        let (agent, _) = agent(vec![
+            again.clone(),
+            fake::text("Started."),
+            again,
+            fake::text("It is off."),
+        ])
+        .await;
+        let version = "SELECT version FROM rules";
+        let version = || {
+            agent
+                .db
+                .call(move |tx| tx.query_row(version, [], |row| row.get::<_, i64>(0)))
+        };
+        let before = version().await.unwrap();
+
+        let chat = say(&agent, "Rank everything again").await;
+        assert!(chat[1].text.starts_with("Started"), "{}", chat[1].text);
+        assert_eq!(version().await.unwrap(), before + 1);
+
+        let without_ranking = Agent {
+            ranking: None,
+            ..agent.clone()
+        };
+        let chat = say(&without_ranking, "And again").await;
+        assert_eq!(chat[4].text, "Error: ranking is switched off.");
+        assert_eq!(version().await.unwrap(), before + 1);
     }
 
     async fn serve_feed() -> String {

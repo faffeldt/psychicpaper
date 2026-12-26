@@ -487,13 +487,27 @@ pub struct Candidate {
     pub teaser: Option<String>,
 }
 
-/// Unread articles without a verdict for the current rules, newest first.
+/// Makes the unread articles due for ranking again, for example to take new ratings into account.
+pub fn rank_again(tx: &Transaction) -> rusqlite::Result<()> {
+    tx.execute("UPDATE rules SET version = version + 1", [])?;
+    Ok(())
+}
+
+/// Unread articles without a verdict for the current rules.
+const UNRANKED: &str =
+    "FROM articles a JOIN sources s ON s.id = a.source_id LEFT JOIN verdicts v ON v.article_id = a.id
+    WHERE a.read_at IS NULL AND s.removed_at IS NULL AND a.published_at >= ?1
+        AND (v.rules_version IS NULL OR v.rules_version <> (SELECT version FROM rules))";
+
+pub fn unranked_count(tx: &Transaction, since: i64) -> rusqlite::Result<u32> {
+    tx.query_row(&format!("SELECT count(*) {UNRANKED}"), [since], |row| row.get(0))
+}
+
+/// The newest ones come first.
 pub fn unranked(tx: &Transaction, since: i64, skip: &[i64], limit: u32) -> rusqlite::Result<Vec<Candidate>> {
     tx.prepare(&format!(
         "SELECT a.id, s.name, {SHORT_TITLE}, a.teaser
-         FROM articles a JOIN sources s ON s.id = a.source_id LEFT JOIN verdicts v ON v.article_id = a.id
-         WHERE a.read_at IS NULL AND s.removed_at IS NULL AND a.published_at >= ?1
-             AND (v.rules_version IS NULL OR v.rules_version <> (SELECT version FROM rules))
+         {UNRANKED}
              AND a.id NOT IN (SELECT value FROM json_each(?2))
          ORDER BY a.published_at DESC, a.id DESC LIMIT ?3"
     ))?

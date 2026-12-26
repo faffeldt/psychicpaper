@@ -296,6 +296,16 @@ details.section > summary {
   margin-top: 1rem;
 }
 
+#ranking {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 1rem;
+  margin-top: 0.75rem;
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
 .ratings {
   margin: 0 0 0 -0.625rem;
 }

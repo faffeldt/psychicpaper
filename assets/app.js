@@ -80,6 +80,30 @@ async function followAgent() {
   document.querySelector("#send")?.removeAttribute("disabled");
 }
 
+/** Counts down while articles are ranked. The list stays as it is until I ask for the new one. */
+async function followRanking() {
+  const ranking = document.querySelector("#ranking");
+  if (!ranking || ranking.dataset.unranked === "0") return;
+  const status = ranking.querySelector("[role=status]");
+  while (ranking.dataset.unranked !== "0") {
+    await new Promise((resolve) => setTimeout(resolve, 3000));
+    try {
+      const response = await fetch("/?limit=1");
+      const page = new DOMParser().parseFromString(await response.text(), "text/html");
+      const next = page.querySelector("#ranking");
+      if (!next) return;
+      ranking.dataset.unranked = next.dataset.unranked;
+      status.textContent = next.querySelector("[role=status]").textContent;
+    } catch (error) {
+      console.error(error);
+    }
+  }
+  const show = document.createElement("a");
+  show.href = location.pathname + location.search;
+  show.textContent = "Show the new order";
+  status.replaceChildren("Ranking is done. ", show);
+}
+
 async function markAll() {
   const unread = [...document.querySelectorAll('[data-id][data-read="false"]')].filter(isShown);
   return unread.length ? move(unread, true) : "Everything shown is already read.";
@@ -190,6 +214,7 @@ document.addEventListener("keydown", (event) => {
 });
 
 followAgent();
+followRanking();
 
 document.addEventListener("change", (event) => {
   const article = event.target.closest("[data-note]")?.closest("article");

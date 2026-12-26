@@ -21,7 +21,7 @@ use url::Url;
 use crate::{
     agent::{self, Agent},
     db::{self, Article, ChatEntry, ChatKind, Db, Feedback, List, Rating, Source},
-    rank::Problem,
+    rank::{RANKED_AGE, Ranking},
 };
 
 const PAGE_SIZE: u32 = 200;
@@ -42,7 +42,7 @@ pub struct App {
     /// Asks the collector to check for due sources without waiting for its next round.
     pub wake: Arc<Notify>,
     /// `None` when ranking is switched off.
-    pub ranking: Option<Problem>,
+    pub ranking: Option<Ranking>,
     /// `None` when the agent is switched off.
     pub agent: Option<Agent>,
 }
@@ -60,6 +60,7 @@ pub fn router(app: App) -> Router {
         .route("/history", get(history))
         .route("/articles", patch(change_articles))
         .route("/articles/{id}/split", post(split_article))
+        .route("/rank", post(rank_again))
         .route("/agent", get(chat).post(send_message))
         .route("/agent/{id}/undo", post(undo_change))
         .route("/rules", get(rules).post(save_rules))
@@ -147,6 +148,8 @@ struct ArticlesPage {
     failing: usize,
     unread: u32,
     sections: Vec<Section>,
+    /// How many articles wait for the ranking. `None` where the page has no ranking.
+    unranked: Option<u32>,
     ranking_problem: Option<String>,
     shown: usize,
     more: Option<More>,
@@ -199,9 +202,17 @@ async fn articles_page(
 ) -> Result<Html<String>, Failure> {
     let limit = limit.max(1);
     let one_extra = limit.saturating_add(1);
-    let (sources, mut articles) = app
+    let now = app.now();
+    let ranked_since = now.timestamp().as_second() - RANKED_AGE;
+    let (sources, mut articles, unranked) = app
         .db
-        .call(move |tx| Ok((db::sources(tx)?, db::articles(tx, list, one_extra)?)))
+        .call(move |tx| {
+            Ok((
+                db::sources(tx)?,
+                db::articles(tx, list, one_extra)?,
+                db::unranked_count(tx, ranked_since)?,
+            ))
+        })
         .await?;
     let has_more = articles.len() > limit as usize;
     articles.truncate(limit as usize);
@@ -210,10 +221,10 @@ async fn articles_page(
         last_id: last.id,
     });
     let shown = articles.len();
-    let now = app.now();
     let is_unread = matches!(list, List::Unread { .. });
-    let sections = match &app.ranking {
-        Some(_) if is_unread => by_score(by_story(articles), &now)?,
+    let ranking = app.ranking.filter(|_| is_unread);
+    let sections = match &ranking {
+        Some(_) => by_score(by_story(articles), &now)?,
         None if is_unread => by_day(by_story(articles), &now)?,
         _ => by_day(articles.into_iter().map(|article| (article, vec![])).collect(), &now)?,
     };
@@ -226,7 +237,8 @@ async fn articles_page(
         sources,
         shown,
         sections,
-        ranking_problem: app.ranking.filter(|_| is_unread).and_then(|problem| problem.get()),
+        ranking_problem: ranking.as_ref().and_then(Ranking::problem),
+        unranked: ranking.map(|_| unranked),
         more,
     };
     Ok(Html(page.render()?))
@@ -393,6 +405,15 @@ async fn split_article(State(app): State<App>, Path(id): Path<i64>) -> Result<St
     let now = Timestamp::now().as_second();
     app.db.call(move |tx| db::split_from_story(tx, id, now)).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+async fn rank_again(State(app): State<App>) -> Result<Response, Failure> {
+    let Some(ranking) = &app.ranking else {
+        return Ok((StatusCode::CONFLICT, "Ranking is switched off.").into_response());
+    };
+    app.db.call(db::rank_again).await?;
+    ranking.wake();
+    Ok(Redirect::to("/").into_response())
 }
 
 #[derive(Template)]
@@ -748,6 +769,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn unread_articles_can_be_ranked_again_while_ranking_is_on() {
+        let mut app = app();
+        let now = Timestamp::now().as_second();
+        let article = NewArticle {
+            external_id: "a".into(),
+            url: "https://example.com/a".into(),
+            title: "Neue CPU".into(),
+            teaser: None,
+            published_at: now,
+        };
+        let verdict = db::Verdict {
+            score: 50,
+            reason: "Because".into(),
+            tags: vec![],
+        };
+        app.db
+            .call(move |tx| {
+                db::record_success(tx, GOLEM, &[article], now, now)?;
+                let rules_version = db::profile(tx, 0, 0)?.rules_version;
+                db::record_verdict(tx, 1, &verdict, None, "small", rules_version, now)
+            })
+            .await
+            .unwrap();
+        let rank_again = || Request::post("/rank").body(Body::empty()).unwrap();
+        assert!(!page(&app, "/").await.contains("Rank again"));
+        assert_eq!(send(&app, rank_again()).await.0, StatusCode::CONFLICT);
+
+        app.ranking = Some(Ranking::default());
+        assert!(!page(&app, "/").await.contains("waiting to be ranked"));
+        assert_eq!(send(&app, rank_again()).await.0, StatusCode::SEE_OTHER);
+        let unread = page(&app, "/").await;
+        assert!(unread.contains("1 article waiting to be ranked") && unread.contains("50 · Because"));
+        assert!(!page(&app, "/history").await.contains("Rank again"));
+    }
+
+    #[tokio::test]
     async fn the_daily_page_filters_by_source_and_counts_unread() {
         let app = app();
         collect(&app, HACKER_NEWS, &["Rust 2.0"]).await;
@@ -813,7 +870,7 @@ mod tests {
         let unranked = page(&app, "/").await;
         assert!(!unranked.contains("Top picks") && !unranked.contains("Reason"));
 
-        app.ranking = Some(Problem::default());
+        app.ranking = Some(Ranking::default());
         let ranked = page(&app, "/").await;
         assert_order(
             &ranked,
@@ -857,7 +914,7 @@ mod tests {
     #[tokio::test]
     async fn a_story_is_listed_once_with_all_its_sources() {
         let mut app = app();
-        app.ranking = Some(Problem::default());
+        app.ranking = Some(Ranking::default());
         collect(&app, GOLEM, &["First", "Second"]).await;
         collect(&app, HACKER_NEWS, &["Third"]).await;
         rank(&app, &[(1, 50, None), (2, 80, Some(1)), (3, 60, Some(1))]).await;
