@@ -194,8 +194,13 @@ section > h2 {
 }
 
 article {
+  scroll-margin: 4rem 0 1rem;
   padding: 1.25rem 0 0.5rem;
   border-bottom: 1px solid var(--line);
+}
+
+article:has(h3 a:focus-visible) {
+  box-shadow: -0.5rem 0 var(--paper), -0.875rem 0 var(--highlight);
 }
 
 h3 {
