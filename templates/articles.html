@@ -24,7 +24,7 @@
   {% for section in sections %}
   {% if section.collapsed %}
   <details class="section">
-    <summary>{{ section.name }} ({{ section.articles.len() }})</summary>
+    <summary>{{ section.name }} (<span data-count>{{ section.articles.len() }}</span>)</summary>
   {% else %}
   <section>
     <h2>{{ section.name }}</h2>
@@ -113,7 +113,7 @@
     <p>Press “Save” on an article to keep it here.</p>
     {% when List::History %}
     <p>Nothing read yet.</p>
-    <p>Articles you mark as read are listed here.</p>
+    <p>Articles you open or mark as read are listed here.</p>
     {% endmatch %}
   </div>
   {% endfor %}
@@ -121,8 +121,7 @@
   {% if shown > 0 %}
   <div class="end">
     {% if let List::Unread { .. } = list %}
-    <button type="button" class="strong" data-mark-all>
-      <span class="off">Mark all shown as read</span><span class="on">Undo</span></button>
+    <button type="button" class="strong" data-mark-all>Mark all shown as read</button>
     {% endif %}
     {% if let Some(more) = more %}
     <p>There are more than the {{ shown }} articles shown.</p>

@@ -317,10 +317,15 @@ article .note {
   display: none;
 }
 
-/* An article that no longer belongs to this list stays until the next visit, so a slip is easy to undo. */
-[data-list="/"] [data-read="true"],
-[data-list="/saved"] [data-saved="false"],
-[data-list="/history"] [data-read="false"] {
+[data-list="/"] article[data-read="true"],
+[data-list="/"] :is(section, details):not(:has(article[data-read="false"])),
+[data-list="/history"] article[data-read="false"],
+[data-list="/history"] section:not(:has(article[data-read="true"])) {
+  display: none;
+}
+
+/* An article that is no longer saved stays until the next visit, so a slip is easy to undo. */
+[data-list="/saved"] [data-saved="false"] {
   h3, h3 a, .teaser {
     color: var(--muted);
     font-weight: 400;
@@ -329,14 +334,12 @@ article .note {
 
 .on,
 [data-read="true"] [data-mark="read"] .off,
-[data-saved="true"] [data-mark="saved"] .off,
-[data-mark-all="done"] .off {
+[data-saved="true"] [data-mark="saved"] .off {
   display: none;
 }
 
 [data-read="true"] [data-mark="read"] .on,
-[data-saved="true"] [data-mark="saved"] .on,
-[data-mark-all="done"] .on {
+[data-saved="true"] [data-mark="saved"] .on {
   display: inline;
 }
 
@@ -363,6 +366,12 @@ article .note {
 
 #message:empty {
   display: none;
+}
+
+#message button {
+  margin: -0.625rem 0 -0.625rem 0.5rem;
+  border-color: currentColor;
+  color: inherit;
 }
 
 /* Agent */
