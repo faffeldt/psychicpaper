@@ -69,7 +69,10 @@ button, .button, summary, nav a {
 }
 
 button, .button {
-  padding: 0 0.875rem;
+  justify-content: center;
+  width: 2.75rem;
+  padding: 0;
+  vertical-align: middle;
   border: 1px solid var(--line);
   border-radius: 0.5rem;
   background: none;
@@ -77,6 +80,20 @@ button, .button {
   font: inherit;
   text-decoration: none;
   cursor: pointer;
+}
+
+.icons {
+  position: absolute;
+}
+
+button svg, .button svg {
+  width: 1.25rem;
+  height: 1.25rem;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
 button:hover, .button:hover {
@@ -87,7 +104,6 @@ button:hover, .button:hover {
   border-color: transparent;
   background: var(--highlight);
   color: var(--on-accent);
-  font-weight: 600;
 }
 
 .strong:hover {
@@ -138,22 +154,9 @@ nav a[aria-current] {
 }
 
 .theme {
-  justify-content: center;
-  width: 2.75rem;
   margin-left: auto;
-  padding: 0;
   border-color: transparent;
   color: var(--spark);
-}
-
-.theme svg {
-  width: 1.25rem;
-  height: 1.25rem;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 2;
-  stroke-linecap: round;
-  stroke-linejoin: round;
 }
 
 [data-theme="light"] .sun,
@@ -425,8 +428,12 @@ details.section > summary {
   color: var(--spark);
 }
 
+.ratings, .actions {
+  display: flex;
+}
+
 .ratings {
-  margin: 0 0 0 -0.625rem;
+  margin-left: -0.625rem;
 }
 
 .actions {
@@ -434,8 +441,14 @@ details.section > summary {
 }
 
 article button {
-  padding: 0 0.625rem;
   border-color: transparent;
+}
+
+@media (pointer: fine) {
+  article button {
+    width: 2.5rem;
+    min-height: 2.5rem;
+  }
 }
 
 [aria-pressed="true"] {
@@ -453,7 +466,10 @@ article button {
 
 [data-saved="true"] [data-mark="saved"] {
   color: var(--highlight);
-  font-weight: 600;
+}
+
+[data-saved="true"] [data-mark="saved"] svg {
+  fill: currentColor;
 }
 
 article .note {
@@ -479,6 +495,24 @@ article .note {
   }
 }
 
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+[data-mark] > span {
+  width: 100%;
+  align-self: stretch;
+  place-items: center;
+}
+
+.off {
+  display: grid;
+}
+
 .on,
 [data-read="true"] [data-mark="read"] .off,
 [data-saved="true"] [data-mark="saved"] .off {
@@ -487,7 +521,7 @@ article .note {
 
 [data-read="true"] [data-mark="read"] .on,
 [data-saved="true"] [data-mark="saved"] .on {
-  display: inline;
+  display: grid;
 }
 
 .empty, .end {

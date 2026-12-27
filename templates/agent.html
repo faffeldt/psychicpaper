@@ -21,7 +21,11 @@
         {% if entry.undone %}
         <span class="undone">Undone</span>
         {% else %}
-        <form method="post" action="/agent/{{ entry.id }}/undo"><button>Undo</button></form>
+        <form method="post" action="/agent/{{ entry.id }}/undo">
+          <button aria-label="Undo" title="Undo">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5 3 11l6 6M3 11h11a6 6 0 0 1 6 6v2"/></svg>
+          </button>
+        </form>
         {% endif %}
         {% else %}
         <p>{{ entry.text }}</p>
@@ -47,7 +51,9 @@
     <textarea id="new-message" name="message" rows="3" maxlength="4000" required></textarea>
     <p class="hint">Your messages, rules, ratings and article titles are sent to the AI provider.
       Add feeds with a secret address on the <a href="/sources">Sources</a> page instead.</p>
-    <button class="strong" id="send"{% if is_busy %} disabled{% endif %}>Send</button>
+    <button class="strong" id="send"{% if is_busy %} disabled{% endif %} aria-label="Send" title="Send">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3 22 12 3 21l4-9zM7 12h15"/></svg>
+    </button>
   </form>
   {% endif %}
   {% if has_login && !needs_login %}
