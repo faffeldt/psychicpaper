@@ -15,7 +15,9 @@
     {% else %}
     <p class="hint">Nothing uses these rules while the AI ranking is switched off.</p>
     {% endif %}
-    <button class="strong">Save rules</button>
+    <button class="strong" aria-label="Save rules" title="Save rules">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 3h12l5 5v13H3V3zM8 3v6h7V3M7 21v-7h10v7"/></svg>
+    </button>
     {% if saved %}<span role="status">Saved.</span>{% endif %}
   </form>
   <p class="rated">{{ rated }} article{{ rated|pluralize }} rated.</p>

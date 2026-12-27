@@ -32,9 +32,7 @@ async function move(articles, read) {
   if (moved.some((article) => article.contains(document.activeElement))) {
     focusArticle(neighbour("next") ?? neighbour("previous"));
   }
-  const undo = document.createElement("button");
-  undo.type = "button";
-  undo.textContent = "Undo";
+  const undo = document.querySelector("#undo").content.firstElementChild.cloneNode(true);
   undo.addEventListener("click", () => attempt(() => mark(moved, "read", !read)));
   return [read ? "Moved to History." : "Moved to Unread.", undo];
 }

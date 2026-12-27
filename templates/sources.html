@@ -28,7 +28,9 @@
       <summary>Remove…</summary>
       <p>Its unread articles leave the daily page. Saved and read ones stay.</p>
       <form method="post" action="/sources/{{ source.id }}/remove">
-        <button class="danger">Yes, remove {{ source.name }}</button>
+        <button class="danger" aria-label="Yes, remove {{ source.name }}" title="Yes, remove {{ source.name }}">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7"/></svg>
+        </button>
       </form>
     </details>
   </section>
@@ -52,7 +54,9 @@
       placeholder="https://example.com/feed.xml"
       {%- if error == Some(FormError::Url) %} autofocus aria-invalid="true" aria-describedby="error"{% endif %}>
     <p class="hint">An RSS or Atom feed. Adding an address you already have renames that source.</p>
-    <button class="strong">Add source</button>
+    <button class="strong" aria-label="Add source" title="Add source">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v16M4 12h16"/></svg>
+    </button>
   </form>
 </main>
 {% endblock %}
