@@ -22,6 +22,7 @@ async function mark(articles, field, value) {
   for (const count of document.querySelectorAll("[data-count]")) {
     count.textContent = count.closest("details").querySelectorAll('article[data-read="false"]').length;
   }
+  if (field === "read") countCards();
 }
 
 /** Unread and History are separate lists, so an article leaves the one it is in. */
@@ -158,6 +159,53 @@ async function rate(article, rating) {
   for (const button of article.querySelectorAll("[data-rate]")) {
     button.setAttribute("aria-pressed", button.dataset.rate === rating);
   }
+  const lane = article.closest("[data-lane]");
+  if (!lane || lane.dataset.lane === rating) return;
+  const focused = article.contains(document.activeElement);
+  const next = focused && (neighbour("next") ?? neighbour("previous"));
+  const destination = document.querySelector(`[data-lane="${rating}"]`);
+  destination.querySelector("h2").after(article);
+  countCards();
+  if (focused) focusArticle(next ?? article);
+}
+
+function countCards() {
+  for (const lane of document.querySelectorAll("[data-lane]")) {
+    lane.querySelector("h2 span").textContent = lane.querySelectorAll('article[data-read="true"]').length;
+  }
+}
+
+const board = document.querySelector(".board");
+if (board) {
+  let dragged;
+  board.addEventListener("dragstart", (event) => {
+    if (event.target.closest("input")) return;
+    dragged = event.target.closest("article");
+    event.dataTransfer.effectAllowed = "move";
+    event.dataTransfer.setData("application/x-article", dragged.dataset.id);
+  });
+  board.addEventListener("dragover", (event) => {
+    if (!dragged) return;
+    const lane = event.target.closest("[data-lane]");
+    if (!lane || lane.contains(dragged)) return;
+    event.preventDefault();
+    lane.classList.add("drop");
+  });
+  board.addEventListener("dragleave", (event) => {
+    const lane = event.target.closest("[data-lane]");
+    if (lane && !lane.contains(event.relatedTarget)) lane.classList.remove("drop");
+  });
+  board.addEventListener("drop", (event) => {
+    if (!dragged) return;
+    event.preventDefault();
+    const lane = event.target.closest("[data-lane]");
+    const article = dragged;
+    if (lane && !lane.contains(article)) attempt(() => rate(article, lane.dataset.lane));
+  });
+  board.addEventListener("dragend", () => {
+    dragged = null;
+    board.querySelector(".drop")?.classList.remove("drop");
+  });
 }
 
 /**
@@ -253,6 +301,12 @@ moves.h = moves.ArrowLeft;
 document.addEventListener("keydown", (event) => {
   if (event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
   if (event.target.closest("input, textarea")) return;
+  const article = event.target.closest(".board article");
+  if (article && ["1", "2", "3"].includes(event.key)) {
+    event.preventDefault();
+    if (!event.repeat) article.querySelectorAll("[data-rate]")[Number(event.key) - 1].click();
+    return;
+  }
   // Without anywhere to move, the arrow keys still scroll the page.
   if (moves[event.key]?.()) event.preventDefault();
 });

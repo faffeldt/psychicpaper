@@ -106,18 +106,26 @@
   {% endif %}
   {% endif %}
 
+  {% if let List::History = list && shown > 0 %}
+  <p class="hint">Drag a card, click a rating icon or press 1, 2 or 3 on a focused card.</p>
+  <div class="board">
+  {% endif %}
   {% for section in sections %}
   {% if section.collapsed %}
   <details class="section">
     <summary>{{ section.name }} (<span data-count>{{ section.articles.len() }}</span>)</summary>
+  {% else if let List::History = list %}
+  <section data-lane="{% if let Some(rating) = section.rating %}{{ rating.key() }}{% endif %}">
+    <h2>{{ section.name }} <span>{{ section.articles.len() }}</span></h2>
   {% else %}
   <section>
     <h2>{{ section.name }}</h2>
   {% endif %}
-    <div class="entries">
+    {% if path != "/history" %}<div class="entries">{% endif %}
     {% for item in section.articles %}
     {% let article = item.article %}
     <article data-id="{{ article.id }}" data-source="{{ article.source_id }}"
+      {% if let List::History = list %}draggable="true"{% endif %}
       data-read="{{ article.read }}" data-saved="{{ article.saved }}"
       data-rating="{% if let Some(rating) = article.rating %}{{ rating.key() }}{% endif %}">
       <h3 id="article-{{ article.id }}">
@@ -191,7 +199,7 @@
       </footer>
     </article>
     {% endfor %}
-    </div>
+    {% if path != "/history" %}</div>{% endif %}
   {% if section.collapsed %}
   </details>
   {% else %}
@@ -221,6 +229,9 @@
   </div>
   {% endfor %}
 
+  {% if let List::History = list && shown > 0 %}
+  </div>
+  {% endif %}
   {% if shown > 0 %}
   <div class="end">
     {% if let List::Unread { .. } = list %}

@@ -214,6 +214,7 @@ impl Queue {
 struct Section {
     name: String,
     collapsed: bool,
+    rating: Option<Rating>,
     articles: Vec<ListedArticle>,
 }
 
@@ -286,6 +287,7 @@ async fn articles_page(
     let sections = match &ranking {
         Some(_) => by_score(by_story(articles), &now)?,
         None if is_unread => by_day(by_story(articles), &now)?,
+        None if matches!(list, List::History) => by_rating(articles, &now)?,
         _ => by_day(articles.into_iter().map(|article| (article, vec![])).collect(), &now)?,
     };
     let page = ArticlesPage {
@@ -362,12 +364,41 @@ fn by_day(stories: Vec<Story>, now: &ZonedDateTime) -> Result<Vec<Section>> {
             _ => days.push(Section {
                 name: day_name(date, now.date()),
                 collapsed: false,
+                rating: None,
                 articles: vec![article],
             }),
         }
         last_date = Some(date);
     }
     Ok(days)
+}
+
+fn by_rating(articles: Vec<Article>, now: &ZonedDateTime) -> Result<Vec<Section>> {
+    if articles.is_empty() {
+        return Ok(vec![]);
+    }
+    let mut lanes = [
+        ("To rate", None),
+        ("Interested", Some(Rating::Interested)),
+        ("Weak article", Some(Rating::WeakArticle)),
+        ("Not interested", Some(Rating::NotInterested)),
+    ]
+    .map(|(name, rating)| Section {
+        name: name.into(),
+        rating,
+        collapsed: false,
+        articles: vec![],
+    });
+    for article in articles {
+        let lane = lanes.iter_mut().find(|lane| lane.rating == article.rating).unwrap();
+        lane.articles.push(ListedArticle {
+            published: moment(article.published_at, now)?,
+            article,
+            reason: None,
+            same_story: vec![],
+        });
+    }
+    Ok(lanes.into())
 }
 
 fn by_score(mut stories: Vec<Story>, now: &ZonedDateTime) -> Result<Vec<Section>> {
@@ -381,6 +412,7 @@ fn by_score(mut stories: Vec<Story>, now: &ZonedDateTime) -> Result<Vec<Section>
     .map(|(name, collapsed)| Section {
         name: name.into(),
         collapsed,
+        rating: None,
         articles: vec![],
     });
     for (article, same_story) in stories {
@@ -1205,6 +1237,22 @@ mod tests {
         assert_eq!(titles("/").await, [false, true]);
         assert_eq!(titles("/history").await, [true, false]);
         assert_eq!(titles("/saved").await, [true, false]);
+    }
+
+    #[tokio::test]
+    async fn history_groups_read_articles_by_rating_and_keeps_empty_lanes() {
+        let app = app();
+        collect(&app, GOLEM, &["Unrated story", "Rated story"]).await;
+        change(&app, r#"{"ids":[1,2],"read":true}"#, &[]).await;
+        change(&app, r#"{"ids":[2],"feedback":{"rating":"weak_article"}}"#, &[]).await;
+
+        let history = page(&app, "/history").await;
+        let lanes: Vec<_> = history.split("data-lane=").skip(1).collect();
+        assert_eq!(lanes.len(), 4);
+        assert!(lanes[0].contains("Unrated story"));
+        assert!(!lanes[1].contains("<article"));
+        assert!(lanes[2].contains("Weak article") && lanes[2].contains("Rated story"));
+        assert!(!lanes[3].contains("<article"));
     }
 
     #[tokio::test]
