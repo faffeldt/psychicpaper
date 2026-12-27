@@ -208,7 +208,7 @@ pub struct Article {
     pub saved: bool,
     pub rating: Option<Rating>,
     pub note: Option<String>,
-    /// The time this list is sorted by: published, saved or read.
+    /// The time this list is sorted by: published, saved, read or rated.
     pub listed_at: i64,
     /// Articles with the same number tell the same story.
     pub story_id: i64,
@@ -228,9 +228,10 @@ pub struct Verdict {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum List {
-    Unread { source: Option<i64> },
+    Unread,
     Saved,
-    History,
+    ToRate,
+    Rated,
 }
 
 pub fn sources(tx: &Transaction) -> rusqlite::Result<Vec<Source>> {
@@ -357,15 +358,16 @@ pub fn record_failure(tx: &Transaction, source: i64, error: &str, next_fetch_at:
     Ok(())
 }
 
-pub fn articles(tx: &Transaction, list: List, limit: u32) -> rusqlite::Result<Vec<Article>> {
-    let (listed_at, filter, source) = match list {
-        List::Unread { source } => ("published_at", "a.read_at IS NULL AND s.removed_at IS NULL", source),
-        List::Saved => ("saved_at", "a.saved_at IS NOT NULL", None),
-        List::History => ("read_at", "a.read_at IS NOT NULL", None),
+pub fn articles(tx: &Transaction, list: List, source: Option<i64>, limit: u32) -> rusqlite::Result<Vec<Article>> {
+    let (listed_at, filter) = match list {
+        List::Unread => ("a.published_at", "a.read_at IS NULL AND s.removed_at IS NULL"),
+        List::Saved => ("a.saved_at", "a.saved_at IS NOT NULL"),
+        List::ToRate => ("a.read_at", "a.read_at IS NOT NULL AND f.rating IS NULL"),
+        List::Rated => ("f.rated_at", "a.read_at IS NOT NULL AND f.rating IS NOT NULL"),
     };
     tx.prepare(&format!(
         "SELECT a.id, a.url, a.title, a.teaser, s.name, a.published_at, a.read_at IS NOT NULL,
-                a.saved_at IS NOT NULL, a.{listed_at}, f.rating, f.note, s.id,
+                a.saved_at IS NOT NULL, {listed_at}, f.rating, f.note, s.id,
                 s.removed_at IS NOT NULL, a.story_id,
                 EXISTS (SELECT 1 FROM articles o WHERE o.story_id = a.story_id AND o.read_at IS NOT NULL),
                 v.score, v.reason, v.tags
@@ -373,7 +375,7 @@ pub fn articles(tx: &Transaction, list: List, limit: u32) -> rusqlite::Result<Ve
              LEFT JOIN feedback f ON f.article_id = a.id
              LEFT JOIN verdicts v ON v.article_id = a.id
          WHERE {filter} AND (?1 IS NULL OR s.id = ?1)
-         ORDER BY a.{listed_at} DESC, a.published_at DESC, a.id DESC
+         ORDER BY {listed_at} DESC, a.published_at DESC, a.id DESC
          LIMIT ?2"
     ))?
     .query_map(params![source, limit], |row| {
@@ -446,6 +448,13 @@ pub fn set_feedback(tx: &Transaction, articles: &[i64], feedback: Option<&Feedba
             )?,
             None => tx.execute("DELETE FROM feedback WHERE article_id = ?1", [id])?,
         };
+    }
+    Ok(())
+}
+
+pub fn set_note(tx: &Transaction, articles: &[i64], note: Option<&str>) -> rusqlite::Result<()> {
+    for id in articles {
+        tx.execute("UPDATE feedback SET note = ?1 WHERE article_id = ?2", params![note, id])?;
     }
     Ok(())
 }
@@ -862,7 +871,7 @@ mod tests {
     use super::*;
 
     const GOLEM: i64 = 4;
-    const UNREAD: List = List::Unread { source: None };
+    const UNREAD: List = List::Unread;
 
     fn article(external_id: &str, title: &str, published_at: i64) -> NewArticle {
         NewArticle {
@@ -875,7 +884,7 @@ mod tests {
     }
 
     async fn titles(db: &Db, list: List) -> Vec<String> {
-        let articles = db.call(move |tx| articles(tx, list, 100)).await.unwrap();
+        let articles = db.call(move |tx| articles(tx, list, None, 100)).await.unwrap();
         articles.into_iter().map(|article| article.title).collect()
     }
 
@@ -903,7 +912,7 @@ mod tests {
 
         assert_eq!(added, 0);
         assert_eq!(titles(&db, UNREAD).await, ["New"]);
-        assert_eq!(titles(&db, List::History).await, ["Old, edited"]);
+        assert_eq!(titles(&db, List::ToRate).await, ["Old, edited"]);
     }
 
     #[tokio::test]
@@ -941,7 +950,7 @@ mod tests {
         let rate = async |feedback: Option<Feedback>| {
             db.call(move |tx| {
                 set_feedback(tx, &[1], feedback.as_ref(), 110)?;
-                let article = articles(tx, UNREAD, 100)?.pop().unwrap();
+                let article = articles(tx, UNREAD, None, 100)?.pop().unwrap();
                 Ok((rated_count(tx)?, article.rating, article.note))
             })
             .await

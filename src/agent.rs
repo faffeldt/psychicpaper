@@ -688,9 +688,14 @@ mod tests {
         assert!(!names(&agent).await.contains(&"Golem".into()));
         undo_last_change(&agent).await;
         assert!(names(&agent).await.contains(&"Golem".into()));
-        let list = List::Unread { source: Some(GOLEM) };
+        let list = List::Unread;
         assert_eq!(
-            agent.db.call(move |tx| db::articles(tx, list, 10)).await.unwrap().len(),
+            agent
+                .db
+                .call(move |tx| db::articles(tx, list, Some(GOLEM), 10))
+                .await
+                .unwrap()
+                .len(),
             1
         );
     }

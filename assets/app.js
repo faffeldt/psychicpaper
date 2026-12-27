@@ -12,36 +12,55 @@ async function change(articles, fields) {
   if (response.status !== 204) throw new Error(`PATCH /articles answered ${response.status}`);
 }
 
-async function mark(articles, field, value) {
-  await change(articles, { [field]: value });
-  for (const article of articles) {
-    if (article.dataset[field] === String(value)) continue;
-    article.dataset[field] = value;
-    if (field === "read") countUnread(article.dataset.source, value ? -1 : 1);
+const board = document.querySelector(".board");
+
+// Let the server regroup stories, dates and ratings, including an article's copy in Saved.
+async function updateBoard(articles, fields) {
+  await change(articles, fields);
+  let page;
+  try {
+    page = await loadPart(".reader", location.pathname + location.search);
+  } catch (error) {
+    console.error(error);
+    return "Saved. Reload the board to see the change.";
   }
-  for (const count of document.querySelectorAll("[data-count]")) {
-    count.textContent = count.closest("details").querySelectorAll('article[data-read="false"]').length;
+  const active = document.activeElement;
+  const lane = active.closest("[data-lane]");
+  const card = active.closest("article");
+  const row = lane && visibleArticles(lane).indexOf(card);
+  for (const column of board.querySelectorAll("[data-lane]")) {
+    const next = page.querySelector(`#${column.id}`);
+    const cards = column.querySelector(".cards");
+    const scroll = cards.scrollTop;
+    if (cards.querySelector("details[open]")) next.querySelector("details")?.setAttribute("open", "");
+    column.querySelector("h2 span").textContent = next.querySelector("h2 span").textContent;
+    cards.replaceChildren(...next.querySelector(".cards").children);
+    cards.scrollTop = scroll;
   }
-  if (field === "read") countCards();
+  const filters = document.querySelector(".filters");
+  const offset = filters.scrollLeft;
+  filters.replaceChildren(...page.querySelector(".filters").children);
+  filters.scrollLeft = offset;
+  if (!lane) return;
+  const remaining = visibleArticles(lane);
+  const same = remaining.find((item) => item.dataset.id === card?.dataset.id);
+  if (same && active.matches("[data-note]")) {
+    const input = same.querySelector("[data-note]");
+    input.value = active.value;
+    input.focus();
+  } else {
+    focusArticle(same ?? remaining[row] ?? remaining.at(-1), lane);
+  }
 }
 
-/** Unread and History are separate lists, so an article leaves the one it is in. */
 async function move(articles, read) {
   const moved = articles.filter((article) => article.dataset.read !== String(read));
-  await mark(moved, "read", read);
-  if (!moved.length || moved.some(isShown)) return;
-  if (moved.some((article) => article.contains(document.activeElement))) {
-    focusArticle(neighbour("next") ?? neighbour("previous"), document.activeElement.closest("[data-lane]"));
-  }
+  if (!moved.length) return;
+  const error = await updateBoard(moved, { read });
+  if (error) return error;
   const undo = document.querySelector("#undo").content.firstElementChild.cloneNode(true);
-  undo.addEventListener("click", () => attempt(() => mark(moved, "read", !read)));
-  return [read ? "Moved to History." : "Moved to Unread.", undo];
-}
-
-function countUnread(source, difference) {
-  for (const count of document.querySelectorAll("[data-unread]")) {
-    if (["", source].includes(count.dataset.unread)) count.textContent = Number(count.textContent) + difference;
-  }
+  undo.addEventListener("click", () => attempt(() => updateBoard(moved, { read: !read })));
+  return [read ? "Marked as read." : "Marked as unread.", undo];
 }
 
 /** Marking a story as read includes the same story from other sources. */
@@ -79,9 +98,9 @@ async function followAgent() {
   document.querySelector("#send")?.removeAttribute("disabled");
 }
 
-async function loadPart(selector) {
-  const response = await fetch("/?limit=1");
-  if (!response.ok) throw new Error(`GET / answered ${response.status}`);
+async function loadPart(selector, path = "/?limit=1") {
+  const response = await fetch(path);
+  if (!response.ok) throw new Error(`GET ${path} answered ${response.status}`);
   return new DOMParser().parseFromString(await response.text(), "text/html").querySelector(selector);
 }
 
@@ -148,62 +167,62 @@ async function followRanking() {
 }
 
 async function markAll() {
-  const unread = [...document.querySelectorAll('[data-id][data-read="false"]')].filter(isShown);
+  const unread = [...document.querySelectorAll('#unread [data-id][data-read="false"]')].filter(isShown);
   return unread.length ? move(unread, true) : "Everything shown is already read.";
 }
 
-async function rate(article, rating) {
+function rate(article, rating) {
   const note = article.querySelector("[data-note]").value.trim() || null;
-  await change([article], { feedback: rating ? { rating, note } : null });
-  article.dataset.rating = rating;
-  for (const button of article.querySelectorAll("[data-rate]")) {
-    button.setAttribute("aria-pressed", button.dataset.rate === rating);
-  }
-  const lane = article.closest("[data-lane]");
-  if (!lane || lane.dataset.lane === rating) return;
-  const focused = article.contains(document.activeElement);
-  const next = focused && (neighbour("next") ?? neighbour("previous"));
-  const destination = document.querySelector(`[data-lane="${rating}"]`);
-  destination.querySelector(".cards").prepend(article);
-  countCards();
-  if (focused) focusArticle(next, lane);
+  return updateBoard([article], { feedback: rating ? { rating, note } : null });
 }
 
-function countCards() {
-  for (const lane of document.querySelectorAll("[data-lane]")) {
-    lane.querySelector("h2 span").textContent = lane.querySelectorAll('article[data-read="true"]').length;
-  }
-}
-
-const board = document.querySelector(".board");
 if (board) {
+  document.querySelector(".filters [aria-current]")?.scrollIntoView({ block: "nearest", inline: "nearest" });
   let dragged;
+  function dropTarget(event) {
+    if (!dragged) return;
+    const target = event.target.closest("[data-drop-rating], [data-lane]");
+    if (!target || target.contains(dragged) || target.id === "rated") return;
+    if (target.id === "unread" && (dragged.dataset.removed === "true" || dragged.dataset.read === "false")) {
+      return;
+    }
+    return target;
+  }
+
   board.addEventListener("dragstart", (event) => {
     if (event.target.closest("input")) return;
     dragged = event.target.closest("article");
+    if (!dragged) return;
     event.dataTransfer.effectAllowed = "move";
     event.dataTransfer.setData("application/x-article", dragged.dataset.id);
+    board.classList.add("dragging");
   });
   board.addEventListener("dragover", (event) => {
-    if (!dragged) return;
-    const lane = event.target.closest("[data-lane]");
-    if (!lane || lane.contains(dragged)) return;
+    const target = dropTarget(event);
+    if (!target) return;
     event.preventDefault();
-    lane.classList.add("drop");
+    target.classList.add("drop");
   });
   board.addEventListener("dragleave", (event) => {
-    const lane = event.target.closest("[data-lane]");
-    if (lane && !lane.contains(event.relatedTarget)) lane.classList.remove("drop");
+    const target = event.target.closest(".drop");
+    if (target && !target.contains(event.relatedTarget)) target.classList.remove("drop");
   });
   board.addEventListener("drop", (event) => {
-    if (!dragged) return;
+    const target = dropTarget(event);
+    if (!target) return;
     event.preventDefault();
-    const lane = event.target.closest("[data-lane]");
     const article = dragged;
-    if (lane && !lane.contains(article)) attempt(() => rate(article, lane.dataset.lane));
+    attempt(() => {
+      if (target.dataset.dropRating) return rate(article, target.dataset.dropRating);
+      if (target.id === "saved") return updateBoard([article], { saved: true });
+      if (target.id === "unread") return move(wholeStory(article), false);
+      if (article.dataset.rating) return rate(article, "");
+      return move(wholeStory(article), true);
+    });
   });
   board.addEventListener("dragend", () => {
     dragged = null;
+    board.classList.remove("dragging");
     board.querySelector(".drop")?.classList.remove("drop");
   });
 }
@@ -232,7 +251,7 @@ document.addEventListener("click", (event) => {
   if (button?.dataset.mark) {
     const field = button.dataset.mark;
     const value = article.dataset[field] === "false";
-    attempt(() => (field === "read" ? move(wholeStory(article), value) : mark([article], field, value)));
+    attempt(() => (field === "read" ? move(wholeStory(article), value) : updateBoard([article], { saved: value })));
   } else if (button?.dataset.split !== undefined) {
     attempt(() => split(button.closest("[data-id]").dataset.id));
   } else if (button?.dataset.rate) {
@@ -283,7 +302,7 @@ function neighbour(direction) {
 function focusArticle(article, emptyLane) {
   const target = article ?? emptyLane;
   if (!target) return;
-  (article ? article.querySelector("h3 a") : emptyLane).focus({ preventScroll: true });
+  (article ? article.querySelector("h4 a") : emptyLane).focus({ preventScroll: true });
   target.scrollIntoView({ block: "nearest", inline: "nearest" });
   return target;
 }
@@ -300,9 +319,10 @@ function moveSideways(direction) {
     return true;
   }
 
-  const filter = document.querySelector(".filters [aria-current]")?.[`${direction}ElementSibling`];
-  filter?.click();
-  return filter;
+  if (board && direction === "next") {
+    const first = board.firstElementChild;
+    return focusArticle(visibleArticles(first)[0], first);
+  }
 }
 
 const moves = {
@@ -334,7 +354,14 @@ followRanking();
 
 document.addEventListener("change", (event) => {
   const article = event.target.closest("[data-note]")?.closest("article");
-  if (article) attempt(() => rate(article, article.dataset.rating));
+  if (!article) return;
+  const note = event.target.value.trim() || null;
+  attempt(async () => {
+    await change([article], { note });
+    for (const input of board.querySelectorAll(`article[data-id="${article.dataset.id}"] [data-note]`)) {
+      if (input !== document.activeElement) input.value = note ?? "";
+    }
+  });
 });
 
 // Leaving the field stores a note, and leaving the page has to do the same.

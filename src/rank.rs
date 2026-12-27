@@ -336,8 +336,12 @@ mod tests {
     }
 
     async fn unread(ranker: &Ranker) -> Vec<Article> {
-        let list = List::Unread { source: None };
-        let mut articles = ranker.db.call(move |tx| db::articles(tx, list, 100)).await.unwrap();
+        let list = List::Unread;
+        let mut articles = ranker
+            .db
+            .call(move |tx| db::articles(tx, list, None, 100))
+            .await
+            .unwrap();
         articles.sort_by_key(|article| article.id);
         articles
     }

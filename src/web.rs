@@ -66,9 +66,9 @@ impl App {
 
 pub fn router(app: App) -> Router {
     Router::new()
-        .route("/", get(unread))
-        .route("/saved", get(saved))
-        .route("/history", get(history))
+        .route("/", get(board))
+        .route("/saved", get(|| async { Redirect::to("/#saved") }))
+        .route("/history", get(|| async { Redirect::to("/#to-rate") }))
         .route("/articles", patch(change_articles))
         .route("/articles/{id}/split", post(split_article))
         .route("/rank", post(rank_again))
@@ -158,12 +158,11 @@ fn page_size() -> u32 {
 #[template(path = "articles.html")]
 struct ArticlesPage {
     path: &'static str,
-    title: &'static str,
-    list: List,
+    selected: Option<i64>,
     sources: Vec<Source>,
     failing: usize,
     unread: u32,
-    sections: Vec<Section>,
+    lanes: Vec<Lane>,
     /// How many sources are being checked right now.
     due: usize,
     newest: i64,
@@ -171,8 +170,7 @@ struct ArticlesPage {
     queue: Option<Queue>,
     ranking_problem: Option<String>,
     needs_login: bool,
-    shown: usize,
-    more: Option<More>,
+    has_unread: bool,
 }
 
 struct Queue {
@@ -211,6 +209,14 @@ impl Queue {
     }
 }
 
+struct Lane {
+    key: &'static str,
+    name: &'static str,
+    sections: Vec<Section>,
+    count: usize,
+    more: Option<More>,
+}
+
 struct Section {
     name: String,
     collapsed: bool,
@@ -237,39 +243,31 @@ struct More {
     last_id: i64,
 }
 
-async fn unread(State(app): State<App>, Query(view): Query<View>) -> Result<Html<String>, Failure> {
-    let list = List::Unread { source: view.source };
-    articles_page(app, "/", "Unread", list, view.limit).await
-}
-
-async fn saved(State(app): State<App>, Query(view): Query<View>) -> Result<Html<String>, Failure> {
-    articles_page(app, "/saved", "Saved", List::Saved, view.limit).await
-}
-
-async fn history(State(app): State<App>, Query(view): Query<View>) -> Result<Html<String>, Failure> {
-    articles_page(app, "/history", "History", List::History, view.limit).await
-}
-
-async fn articles_page(
-    app: App,
-    path: &'static str,
-    title: &'static str,
-    list: List,
-    limit: u32,
-) -> Result<Html<String>, Failure> {
-    let limit = limit.max(1);
-    let one_extra = limit.saturating_add(1);
+async fn board(State(app): State<App>, Query(view): Query<View>) -> Result<Html<String>, Failure> {
+    let limit = view.limit.max(1);
     let now = app.now();
-    let is_unread = matches!(list, List::Unread { .. });
-    let needs_login = is_unread && app.ranking.is_some() && app.needs_login().await?;
-    let ranking = app.ranking.filter(|_| is_unread);
+    let needs_login = app.ranking.is_some() && app.needs_login().await?;
+    let ranking = app.ranking;
     let (queued_at, queue_ranking) = (now.timestamp().as_second(), ranking.clone());
-    let (sources, mut articles, newest, queue) = app
+    let selected = view.source;
+    let (sources, lists, newest, queue) = app
         .db
         .call(move |tx| {
+            let lists = [
+                (List::Unread, "unread", "Unread"),
+                (List::Saved, "saved", "Saved"),
+                (List::ToRate, "to-rate", "To rate"),
+                (List::Rated, "rated", "Rated"),
+            ]
+            .into_iter()
+            .map(|(list, key, name)| {
+                let articles = db::articles(tx, list, selected, limit.saturating_add(1))?;
+                Ok((list, key, name, articles))
+            })
+            .collect::<rusqlite::Result<Vec<_>>>()?;
             Ok((
                 db::sources(tx)?,
-                db::articles(tx, list, one_extra)?,
+                lists,
                 db::newest_article(tx)?,
                 queue_ranking
                     .map(|ranking| Queue::load(tx, &ranking, queued_at))
@@ -277,23 +275,32 @@ async fn articles_page(
             ))
         })
         .await?;
-    let has_more = articles.len() > limit as usize;
-    articles.truncate(limit as usize);
-    let more = articles.last().filter(|_| has_more).map(|last| More {
-        limit: limit.saturating_add(PAGE_SIZE),
-        last_id: last.id,
-    });
-    let shown = articles.len();
-    let sections = match &ranking {
-        Some(_) => by_score(by_story(articles), &now)?,
-        None if is_unread => by_day(by_story(articles), &now)?,
-        None if matches!(list, List::History) => by_rating(articles, &now)?,
-        _ => by_day(articles.into_iter().map(|article| (article, vec![])).collect(), &now)?,
-    };
+    let mut lanes = Vec::new();
+    for (list, key, name, mut articles) in lists {
+        let has_more = articles.len() > limit as usize;
+        articles.truncate(limit as usize);
+        let more = articles.last().filter(|_| has_more).map(|last| More {
+            limit: limit.saturating_add(PAGE_SIZE),
+            last_id: last.id,
+        });
+        let sections = match list {
+            List::Unread if ranking.is_some() => by_score(by_story(articles), &now)?,
+            List::Unread => by_day(by_story(articles), &now)?,
+            List::Rated => by_rating(articles, &now)?,
+            _ => by_day(articles.into_iter().map(|article| (article, vec![])).collect(), &now)?,
+        };
+        let count = sections.iter().map(|section| section.articles.len()).sum();
+        lanes.push(Lane {
+            key,
+            name,
+            sections,
+            count,
+            more,
+        });
+    }
     let page = ArticlesPage {
-        path,
-        title,
-        list,
+        path: "/",
+        selected,
         failing: failing(&sources),
         due: sources
             .iter()
@@ -302,12 +309,11 @@ async fn articles_page(
         newest,
         unread: sources.iter().map(|source| source.unread).sum(),
         sources,
-        shown,
-        sections,
+        has_unread: lanes[0].count > 0,
+        lanes,
         needs_login,
         ranking_problem: ranking.as_ref().and_then(Ranking::problem),
         queue,
-        more,
     };
     Ok(Html(page.render()?))
 }
@@ -374,31 +380,35 @@ fn by_day(stories: Vec<Story>, now: &ZonedDateTime) -> Result<Vec<Section>> {
 }
 
 fn by_rating(articles: Vec<Article>, now: &ZonedDateTime) -> Result<Vec<Section>> {
-    if articles.is_empty() {
-        return Ok(vec![]);
-    }
-    let mut lanes = [
-        ("To rate", None),
-        ("Interested", Some(Rating::Interested)),
-        ("Weak article", Some(Rating::WeakArticle)),
-        ("Not interested", Some(Rating::NotInterested)),
-    ]
-    .map(|(name, rating)| Section {
-        name: name.into(),
-        rating,
-        collapsed: false,
-        articles: vec![],
-    });
-    for article in articles {
-        let lane = lanes.iter_mut().find(|lane| lane.rating == article.rating).unwrap();
-        lane.articles.push(ListedArticle {
-            published: moment(article.published_at, now)?,
-            article,
-            reason: None,
-            same_story: vec![],
+    let mut sections = Vec::new();
+    let stories = articles.into_iter().map(|article| (article, vec![])).collect();
+    for day in by_day(stories, now)? {
+        let mut groups = Rating::ALL.map(|rating| Section {
+            name: format!("{} · {}", day.name, rating.label()),
+            rating: Some(rating),
+            collapsed: false,
+            articles: vec![],
         });
+        for item in day.articles {
+            let group = groups
+                .iter_mut()
+                .find(|group| group.rating == item.article.rating)
+                .unwrap();
+            group.articles.push(item);
+        }
+        sections.extend(groups.into_iter().filter(|group| !group.articles.is_empty()));
     }
-    Ok(lanes.into())
+    Ok(sections)
+}
+
+impl Rating {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Interested => "Interested",
+            Self::WeakArticle => "Weak article",
+            Self::NotInterested => "Not interested",
+        }
+    }
 }
 
 fn by_score(mut stories: Vec<Story>, now: &ZonedDateTime) -> Result<Vec<Section>> {
@@ -484,6 +494,7 @@ enum Mark {
     Read(bool),
     Saved(bool),
     Feedback(Option<Feedback>),
+    Note(Option<String>),
 }
 
 async fn change_articles(State(app): State<App>, Json(change): Json<Change>) -> Result<StatusCode, Failure> {
@@ -493,7 +504,13 @@ async fn change_articles(State(app): State<App>, Json(change): Json<Change>) -> 
             Mark::Opened(opened) => db::set_opened(tx, &change.ids, opened, now),
             Mark::Read(read) => db::set_read(tx, &change.ids, read, now),
             Mark::Saved(saved) => db::set_saved(tx, &change.ids, saved, now),
-            Mark::Feedback(feedback) => db::set_feedback(tx, &change.ids, feedback.as_ref(), now),
+            Mark::Note(note) => db::set_note(tx, &change.ids, note.as_deref()),
+            Mark::Feedback(feedback) => {
+                if feedback.is_some() {
+                    db::set_read(tx, &change.ids, true, now)?;
+                }
+                db::set_feedback(tx, &change.ids, feedback.as_ref(), now)
+            }
         })
         .await?;
     Ok(StatusCode::NO_CONTENT)
@@ -885,6 +902,15 @@ mod tests {
         body
     }
 
+    fn lane<'a>(page: &'a str, key: &str) -> &'a str {
+        page.split_once(&format!(r#"data-lane="{key}""#))
+            .unwrap()
+            .1
+            .split_once("</section>")
+            .unwrap()
+            .0
+    }
+
     async fn change(app: &App, json: &'static str, headers: &[(&str, &str)]) -> StatusCode {
         let mut request = Request::patch("/articles").header(CONTENT_TYPE, "application/json");
         for (name, value) in headers {
@@ -1010,7 +1036,6 @@ mod tests {
         let unread = page(&app, "/").await;
         assert!(unread.contains("1 article waiting to be ranked") && unread.contains("50 · Because"));
         assert!(unread.contains("Up next (1)") && unread.contains("<li>Neue CPU <span>Golem</span></li>"));
-        assert!(!page(&app, "/history").await.contains("Rank again"));
 
         let cancel = Request::post("/rank/cancel").body(Body::empty()).unwrap();
         assert_eq!(send(&app, cancel).await.0, StatusCode::SEE_OTHER);
@@ -1141,8 +1166,9 @@ mod tests {
 
         change(&app, r#"{"ids": [1], "saved": true}"#, &[]).await;
         change(&app, r#"{"ids": [1], "read": true}"#, &[]).await;
-        assert!(page(&app, "/saved").await.contains("Tag 1"));
-        assert!(page(&app, "/history").await.contains("Tag 1"));
+        let board = page(&app, "/").await;
+        assert!(lane(&board, "saved").contains("Tag 1"));
+        assert!(lane(&board, "to-rate").contains("Tag 1"));
     }
 
     #[tokio::test]
@@ -1213,7 +1239,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn changes_move_articles_between_the_pages() {
+    async fn bookmarks_follow_articles_across_reading_stages() {
         let app = app();
         collect(&app, GOLEM, &["First", "Second"]).await;
 
@@ -1230,29 +1256,52 @@ mod tests {
             StatusCode::NO_CONTENT
         );
 
-        let titles = async |path| {
-            let page = page(&app, path).await;
-            [page.contains("First"), page.contains("Second")]
+        let board = page(&app, "/").await;
+        let titles = |key| {
+            let cards = lane(&board, key);
+            [cards.contains("First"), cards.contains("Second")]
         };
-        assert_eq!(titles("/").await, [false, true]);
-        assert_eq!(titles("/history").await, [true, false]);
-        assert_eq!(titles("/saved").await, [true, false]);
+        assert_eq!(titles("unread"), [false, true]);
+        assert_eq!(titles("to-rate"), [true, false]);
+        assert_eq!(titles("saved"), [true, false]);
+        assert!(!lane(&board, "rated").contains("<article"));
     }
 
     #[tokio::test]
-    async fn history_groups_read_articles_by_rating_and_keeps_empty_lanes() {
+    async fn ratings_are_grouped_by_day_then_rating_and_comments_keep_their_place() {
         let app = app();
-        collect(&app, GOLEM, &["Unrated story", "Rated story"]).await;
-        change(&app, r#"{"ids":[1,2],"read":true}"#, &[]).await;
-        change(&app, r#"{"ids":[2],"feedback":{"rating":"weak_article"}}"#, &[]).await;
-
-        let history = page(&app, "/history").await;
-        let lanes: Vec<_> = history.split("data-lane=").skip(1).collect();
-        assert_eq!(lanes.len(), 4);
-        assert!(lanes[0].contains("Unrated story"));
-        assert!(!lanes[1].contains("<article"));
-        assert!(lanes[2].contains("Weak article") && lanes[2].contains("Rated story"));
-        assert!(!lanes[3].contains("<article"));
+        collect(&app, GOLEM, &["Older", "Latest", "Recent", "Weak"]).await;
+        app.db
+            .call(|tx| {
+                db::set_read(tx, &[1, 2, 3, 4], true, 1)?;
+                for (id, rating, time) in [
+                    (1, Rating::Interested, 1),
+                    (2, Rating::Interested, 90020),
+                    (3, Rating::Interested, 90010),
+                    (4, Rating::WeakArticle, 90030),
+                ] {
+                    db::set_feedback(tx, &[id], Some(&Feedback { rating, note: None }), time)?;
+                }
+                Ok(())
+            })
+            .await
+            .unwrap();
+        change(&app, r#"{"ids":[1],"note":"Still useful"}"#, &[]).await;
+        let board = page(&app, "/").await;
+        assert_order(
+            lane(&board, "rated"),
+            &[
+                "2 January 1970 · Interested",
+                "Latest",
+                "Recent",
+                "2 January 1970 · Weak article",
+                "Weak</a>",
+                "1 January 1970 · Interested",
+                "Older",
+                "Still useful",
+            ],
+        );
+        assert!(!lane(&board, "to-rate").contains("<article"));
     }
 
     #[tokio::test]
@@ -1265,11 +1314,13 @@ mod tests {
         };
 
         let rated = rate(r#"{"ids": [1], "feedback": {"rating": "weak_article", "note": "Only a teaser"}}"#).await;
-        assert!(rated.contains(r#"data-rating="weak_article""#) && rated.contains(r#"value="Only a teaser""#));
+        assert!(lane(&rated, "rated").contains(r#"data-rating="weak_article""#));
+        assert!(lane(&rated, "rated").contains(r#"value="Only a teaser""#));
+        assert!(!lane(&rated, "unread").contains("First"));
         assert!(page(&app, "/rules").await.contains("1 article rated"));
 
         let unrated = rate(r#"{"ids": [1], "feedback": null}"#).await;
-        assert!(unrated.contains(r#"data-rating="""#) && !unrated.contains("Only a teaser"));
+        assert!(lane(&unrated, "to-rate").contains("First") && !unrated.contains("Only a teaser"));
     }
 
     #[tokio::test]
@@ -1293,12 +1344,12 @@ mod tests {
         collect(&app, GOLEM, &["Read", "Saved"]).await;
         change(&app, r#"{"ids": [1], "read": true}"#, &[]).await;
         change(&app, r#"{"ids": [2], "saved": true}"#, &[]).await;
-        let can_change_read = async |path| page(&app, path).await.contains(r#"data-mark="read""#);
-        assert!(can_change_read("/history").await);
+        let can_change_read = async |key| lane(&page(&app, "/").await, key).contains(r#"data-mark="read""#);
+        assert!(can_change_read("to-rate").await);
 
         app.db.call(|tx| db::remove_source(tx, GOLEM, 1)).await.unwrap();
-        assert!(!can_change_read("/history").await);
-        assert!(can_change_read("/saved").await);
+        assert!(!can_change_read("to-rate").await);
+        assert!(can_change_read("saved").await);
     }
 
     #[tokio::test]
@@ -1318,7 +1369,7 @@ mod tests {
 
         let first = page(&app, "/?source=4").await;
         assert_eq!(first.matches("Article no.").count(), 200);
-        assert!(first.contains("/?source=4&amp;limit=400#article-2\""));
+        assert!(first.contains("/?source=4&amp;limit=400#unread-2\""));
 
         let all = page(&app, "/?source=4&limit=400").await;
         assert_eq!(all.matches("Article no.").count(), 201);
@@ -1386,7 +1437,7 @@ mod tests {
             let status = change(&app, r#"{"ids": [1], "read": true}"#, headers).await;
             assert_eq!(status, StatusCode::FORBIDDEN, "{headers:?}");
         }
-        assert!(page(&app, "/").await.contains("First"));
+        assert!(lane(&page(&app, "/").await, "unread").contains("First"));
 
         for headers in [
             &[host, ("sec-fetch-site", "same-origin")][..],
