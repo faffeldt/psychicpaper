@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+
+{% block title %}ChatGPT login{% endblock %}
+
+{% block main %}
+<main>
+  <h1>ChatGPT login</h1>
+
+  {% if let Some(error) = error %}
+  <p class="notice error" role="alert">{{ error }}. Please try again from step 1.</p>
+  {% endif %}
+
+  {% if let Some(address) = address %}
+  <p>Ranking and the agent run on your ChatGPT plan. The login stays on this server.</p>
+  <ol class="steps">
+    <li><a href="{{ address }}" target="_blank" rel="noreferrer">Sign in with ChatGPT</a> in a new tab and allow access.</li>
+    <li>If you see “Signed in” there, you are done.</li>
+    <li>If the browser cannot open the last page instead, that is expected.
+      Copy the address of that tab and paste it here. It starts with <code>{{ callback }}</code></li>
+  </ol>
+  <form class="add" method="post" action="/login">
+    <label for="address">Address of the last page</label>
+    <input id="address" name="address" type="url" required autocomplete="off" placeholder="{{ callback }}?code=…">
+    <p class="hint">It contains a code that works once.</p>
+    <button class="strong">Finish sign-in</button>
+  </form>
+  {% else %}
+  <p class="notice" role="status">Signed in. Ranking and the agent run on your ChatGPT plan.</p>
+  <form method="post" action="/login/remove"><button>Sign out</button></form>
+  {% endif %}
+</main>
+{% endblock %}

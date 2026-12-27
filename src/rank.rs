@@ -115,6 +115,7 @@ impl Ranking {
 
     /// Looks for due articles right away, even during a pause after a failure.
     pub fn wake(&self) {
+        self.set_problem(None);
         self.wake.notify_one();
     }
 

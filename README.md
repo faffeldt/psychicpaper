@@ -32,17 +32,22 @@ Any provider that speaks the OpenAI Responses API should work, tested is only Op
 ```sh
 export PSYCHICPAPER_AI_RANKING_MODEL=gpt-6-luna
 export PSYCHICPAPER_AI_CHAT_MODEL=gpt-6.2-sol
-export PSYCHICPAPER_AI_KEY=...
 ```
 
-A ChatGPT subscription works through [pi](https://pi.dev), which keeps the login fresh.
-Run `/login openai` in pi once, then use this instead of a key:
+By default it runs on your ChatGPT plan: open "Agent" and sign in.
+OpenAI sends the browser back to `127.0.0.1`, which only works when the service runs on the same computer.
+Otherwise the browser shows an error, and you paste the address of that page into psychicpaper.
+
+For an API key instead, set `PSYCHICPAPER_AI_KEY`.
+
+A login in [pi](https://pi.dev) works as well, which is handy for development.
+Run `/login openai` in pi once, then set this:
 
 ```sh
 export PSYCHICPAPER_AI_KEY_COMMAND='pi auth print-bearer-token --provider openai --min-expiry 5m'
 ```
 
-The container image does not include pi, so it needs a key.
+The container image does not include pi.
 
 - **Ranking** scores unread articles of the last 14 days, based on your rules, your ratings, and what you opened or saved.
   New ratings count for articles ranked after them. "Rank again" on the daily page, or asking the agent,
@@ -63,7 +68,7 @@ The container image does not include pi, so it needs a key.
 | `PSYCHICPAPER_INTERVAL_MINUTES` | `120` | Time between two checks of a source, a change applies after its next check. A button on the daily page checks all of them right away |
 | `PSYCHICPAPER_AI_RANKING_MODEL` | none | Model that scores, tags and groups articles, ranking is off without it |
 | `PSYCHICPAPER_AI_CHAT_MODEL` | none | Model for the agent, the agent is off without it |
-| `PSYCHICPAPER_AI_KEY` | none | Key for the AI provider |
+| `PSYCHICPAPER_AI_KEY` | none, uses the ChatGPT login for OpenAI | Key for the AI provider |
 | `PSYCHICPAPER_AI_KEY_COMMAND` | none | Shell command that prints the key, runs before every request |
 | `PSYCHICPAPER_AI_URL` | `https://api.openai.com/v1` | Address of the AI provider |
 | `TZ` | system time zone, in the container UTC | Decides where a day starts |

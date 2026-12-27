@@ -125,8 +125,7 @@ Built: a chat page. The agent finds and rates articles, rewrites the rules, and 
 
 | Question | Needed by | Leaning |
 |---|---|---|
-| Accept only known host names, against DNS rebinding? Needs one more setting. | Any time | Decide with Felix |
-| How does a subscription login work in the container? | Deployment | An API key, or an image with pi |
+| Accept only known host names, against DNS rebinding? Needs one more setting. | Before it leaves the tailnet | Left out for now |
 | Which model for which action? | Any time | Decide with the test set |
 
 [anthropic-feed]: https://raw.githubusercontent.com/Olshansk/rss-feeds/main/feeds/feed_anthropic_news.xml

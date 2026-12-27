@@ -6,7 +6,7 @@ use axum::{
     Form, Json, Router,
     extract::{Path, Query, Request, State},
     http::{
-        HeaderMap, HeaderValue, Method, StatusCode,
+        HeaderMap, HeaderValue, Method, StatusCode, Uri,
         header::{CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, HOST, ORIGIN},
     },
     middleware::{self, Next},
@@ -22,6 +22,7 @@ use url::Url;
 use crate::{
     agent::{self, Agent},
     db::{self, Article, Candidate, ChatEntry, ChatKind, Db, Feedback, List, Rating, Source},
+    login::{CALLBACK_PATH, Login},
     rank::{RANKED_AGE, Ranking},
 };
 
@@ -46,11 +47,20 @@ pub struct App {
     pub ranking: Option<Ranking>,
     /// `None` when the agent is switched off.
     pub agent: Option<Agent>,
+    /// `None` when the AI does not use a ChatGPT login.
+    pub login: Option<Login>,
 }
 
 impl App {
     fn now(&self) -> ZonedDateTime {
         Timestamp::now().to_zoned_datetime(self.timezone.clone())
+    }
+
+    async fn needs_login(&self) -> Result<bool> {
+        match &self.login {
+            Some(login) => Ok(!login.is_signed_in().await?),
+            None => Ok(false),
+        }
     }
 }
 
@@ -65,6 +75,9 @@ pub fn router(app: App) -> Router {
         .route("/rank/cancel", post(cancel_ranking))
         .route("/agent", get(chat).post(send_message))
         .route("/agent/{id}/undo", post(undo_change))
+        .route("/login", get(login).post(finish_login))
+        .route("/login/remove", post(sign_out))
+        .route(CALLBACK_PATH, get(login_callback))
         .route("/rules", get(rules).post(save_rules))
         .route("/sources", get(sources).post(add_source))
         .route("/sources/check", post(check_sources))
@@ -157,6 +170,7 @@ struct ArticlesPage {
     /// `None` where the page has no ranking.
     queue: Option<Queue>,
     ranking_problem: Option<String>,
+    needs_login: bool,
     shown: usize,
     more: Option<More>,
 }
@@ -246,6 +260,7 @@ async fn articles_page(
     let one_extra = limit.saturating_add(1);
     let now = app.now();
     let is_unread = matches!(list, List::Unread { .. });
+    let needs_login = is_unread && app.ranking.is_some() && app.needs_login().await?;
     let ranking = app.ranking.filter(|_| is_unread);
     let (queued_at, queue_ranking) = (now.timestamp().as_second(), ranking.clone());
     let (sources, mut articles, newest, queue) = app
@@ -287,6 +302,7 @@ async fn articles_page(
         sources,
         shown,
         sections,
+        needs_login,
         ranking_problem: ranking.as_ref().and_then(Ranking::problem),
         queue,
         more,
@@ -480,6 +496,8 @@ struct AgentPage {
     path: &'static str,
     failing: usize,
     is_on: bool,
+    has_login: bool,
+    needs_login: bool,
     is_busy: bool,
     /// The service stopped before it could answer.
     is_unanswered: bool,
@@ -499,6 +517,8 @@ async fn chat(State(app): State<App>) -> Result<Html<String>, Failure> {
         path: "/agent",
         failing: failing(&sources),
         is_on: app.agent.is_some(),
+        has_login: app.login.is_some(),
+        needs_login: app.needs_login().await?,
         is_busy,
         is_unanswered: !is_busy && matches!(last, Some(ChatKind::User | ChatKind::Tool)),
         chat,
@@ -531,6 +551,72 @@ async fn undo_change(State(app): State<App>, Path(id): Path<i64>) -> Result<Redi
     // The change can be the return of a source, which is then due.
     app.wake.notify_one();
     Ok(Redirect::to("/agent#latest"))
+}
+
+#[derive(Template)]
+#[template(path = "login.html")]
+struct LoginPage {
+    path: &'static str,
+    failing: usize,
+    /// `None` when signed in.
+    address: Option<String>,
+    callback: String,
+    error: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct LoginForm {
+    address: String,
+}
+
+async fn login(State(app): State<App>) -> Result<Response, Failure> {
+    login_page(&app, None).await
+}
+
+async fn login_page(app: &App, error: Option<String>) -> Result<Response, Failure> {
+    let Some(login) = &app.login else {
+        return Ok(not_found().await.into_response());
+    };
+    let sources = app.db.call(db::sources).await?;
+    let page = LoginPage {
+        path: "/login",
+        failing: failing(&sources),
+        address: match login.is_signed_in().await? {
+            true => None,
+            false => Some(login.address().await?),
+        },
+        callback: login.callback().into(),
+        error,
+    };
+    Ok(Html(page.render()?).into_response())
+}
+
+async fn finish_login(State(app): State<App>, Form(form): Form<LoginForm>) -> Result<Response, Failure> {
+    let Some(login) = &app.login else {
+        return Ok(not_found().await.into_response());
+    };
+    if let Err(error) = login.finish(&form.address).await {
+        tracing::warn!("ChatGPT login: {error:#}");
+        let page = login_page(&app, Some(error.to_string())).await?;
+        return Ok((StatusCode::UNPROCESSABLE_ENTITY, page).into_response());
+    }
+    if let Some(ranking) = &app.ranking {
+        ranking.wake();
+    }
+    Ok(Redirect::to("/login").into_response())
+}
+
+/// OpenAI sends the browser here. Only an answer to our own request is accepted, which `finish` checks.
+async fn login_callback(state: State<App>, uri: Uri) -> Result<Response, Failure> {
+    let address = format!("http://127.0.0.1{uri}");
+    finish_login(state, Form(LoginForm { address })).await
+}
+
+async fn sign_out(State(app): State<App>) -> Result<Redirect, Failure> {
+    if let Some(login) = &app.login {
+        login.sign_out().await?;
+    }
+    Ok(Redirect::to("/login"))
 }
 
 #[derive(Template)]
@@ -721,7 +807,7 @@ mod tests {
     use tower::ServiceExt;
 
     use super::*;
-    use crate::db::NewArticle;
+    use crate::{db::NewArticle, login::fake};
 
     const HACKER_NEWS: i64 = 3;
     const GOLEM: i64 = 4;
@@ -733,6 +819,7 @@ mod tests {
             wake: Arc::default(),
             ranking: None,
             agent: None,
+            login: None,
         }
     }
 
@@ -830,6 +917,31 @@ mod tests {
                 ("Sunday, 21 December 2025", 1, "Monday, 21 December, 23:59"),
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn the_ai_waits_for_the_chatgpt_login() {
+        let mut app = app();
+        assert_eq!(
+            send(&app, Request::get("/login").body(Body::empty()).unwrap()).await.0,
+            404
+        );
+        let (login, _) = fake::login(60 * 60).await;
+        app.ranking = Some(Ranking::default());
+        app.login = Some(login.clone());
+        assert!(page(&app, "/").await.contains("sign in to ChatGPT"));
+
+        let form = Request::post("/login").header(CONTENT_TYPE, "application/x-www-form-urlencoded");
+        let (status, body) = send(&app, form.body("address=nonsense".into()).unwrap()).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(body.contains("not a full address"));
+
+        let answer = fake::answer(&login).await;
+        let path = answer.strip_prefix("http://127.0.0.1:8080").unwrap();
+        let (status, _) = send(&app, Request::get(path).body(Body::empty()).unwrap()).await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        assert!(page(&app, "/login").await.contains("Signed in"));
+        assert!(!page(&app, "/").await.contains("sign in to ChatGPT"));
     }
 
     #[tokio::test]

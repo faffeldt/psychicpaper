@@ -8,6 +8,8 @@
 
   {% if !is_on %}
   <p class="notice">The agent is switched off. The README explains how to choose an AI model for it.</p>
+  {% else if needs_login %}
+  <p class="notice">The agent can answer once you <a href="/login">sign in to ChatGPT</a>.</p>
   {% endif %}
 
   <div aria-live="polite">
@@ -39,7 +41,7 @@
     </div>
   </div>
 
-  {% if is_on %}
+  {% if is_on && !needs_login %}
   <form class="message" method="post" action="/agent">
     <label for="new-message">Your message</label>
     <textarea id="new-message" name="message" rows="3" maxlength="4000" required></textarea>
@@ -47,6 +49,9 @@
       Add feeds with a secret address on the <a href="/sources">Sources</a> page instead.</p>
     <button class="strong" id="send"{% if is_busy %} disabled{% endif %}>Send</button>
   </form>
+  {% endif %}
+  {% if has_login && !needs_login %}
+  <p class="hint">The AI runs on your ChatGPT plan. <a href="/login">Manage the login</a></p>
   {% endif %}
 </main>
 {% endblock %}

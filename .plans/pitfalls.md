@@ -91,6 +91,9 @@ We did not run any of them.
 - Codex rewrites its login file, so it needs its own writable copy. Never share it between machines.
 - `pi auth print-bearer-token --provider openai` prints a token for the normal OpenAI API and renews it when needed.
   With such a token, the API only accepts streamed requests with a list as input.
+- ["Sign in with ChatGPT"][siwc] needs no approval for open-source and self-hosted apps, and is what we use.
+  It only redirects to `http://127.0.0.1`, any port works. There is no device code, so a server needs the pasted address.
+- Every refresh replaces the refresh token. Losing one answer, or using a token twice, ends the login.
 
 [#1276]: https://github.com/DevXDojo/MrRSS/issues/1276
 [#1277]: https://github.com/DevXDojo/MrRSS/issues/1277
@@ -122,4 +125,5 @@ We did not run any of them.
 [#507]: https://github.com/Tiendil/feeds.fun/issues/507
 [claude-plan]: https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan
 [claude-auth]: https://code.claude.com/docs/en/authentication
+[siwc]: https://developers.openai.com/siwc/token-sharing-open-source
 [codex-auth]: https://learn.chatgpt.com/docs/auth/ci-cd-auth.md

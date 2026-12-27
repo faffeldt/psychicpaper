@@ -1,6 +1,8 @@
 //! All SQL lives here. Times are Unix seconds.
 
 use std::{
+    fs::{Permissions, set_permissions},
+    os::unix::fs::PermissionsExt,
     path::Path,
     sync::{Arc, Mutex, PoisonError},
 };
@@ -12,6 +14,7 @@ use rusqlite::{
     types::{FromSql, FromSqlError, FromSqlResult, ValueRef},
 };
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
 use crate::ai::Call;
 
@@ -20,6 +23,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/2_feedback.sql"),
     include_str!("migrations/3_agent.sql"),
     include_str!("migrations/4_tags.sql"),
+    include_str!("migrations/5_login.sql"),
 ];
 
 /// One shared connection, so the service can never lock itself out of its own database.
@@ -29,6 +33,12 @@ pub struct Db(Arc<Mutex<Connection>>);
 impl Db {
     pub fn open(path: &Path) -> Result<Self> {
         let mut conn = Connection::open(path).with_context(|| format!("cannot open {}", path.display()))?;
+        // It contains the ChatGPT login. Some network shares do not support permissions.
+        if path != Path::new(":memory:")
+            && let Err(error) = set_permissions(path, Permissions::from_mode(0o600))
+        {
+            tracing::warn!("other users of this computer may be able to read the database: {error}");
+        }
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "foreign_keys", true)?;
         migrate(&mut conn)?;
@@ -63,6 +73,62 @@ fn migrate(conn: &mut Connection) -> Result<()> {
     }
     tx.pragma_update(None, "user_version", MIGRATIONS.len() as u32)?;
     tx.commit()?;
+    Ok(())
+}
+
+pub struct Login {
+    pub host_id: String,
+    pub client_id: Option<String>,
+    /// `None` while signed out.
+    pub session: Option<Session>,
+}
+
+pub struct Session {
+    pub access: String,
+    pub refresh: String,
+    pub expires_at: i64,
+}
+
+pub fn login(tx: &Transaction) -> rusqlite::Result<Login> {
+    let host_id = format!("urn:uuid:{}", Uuid::new_v4());
+    tx.execute("INSERT OR IGNORE INTO login (id, host_id) VALUES (1, ?1)", [host_id])?;
+    tx.query_row(
+        "SELECT host_id, client_id, access, refresh, expires_at FROM login",
+        [],
+        |row| {
+            let session = match (row.get(2)?, row.get(3)?, row.get(4)?) {
+                (Some(access), Some(refresh), Some(expires_at)) => Some(Session {
+                    access,
+                    refresh,
+                    expires_at,
+                }),
+                _ => None,
+            };
+            Ok(Login {
+                host_id: row.get(0)?,
+                client_id: row.get(1)?,
+                session,
+            })
+        },
+    )
+}
+
+/// Without a `client_id` the stored one stays.
+pub fn save_login(tx: &Transaction, client_id: Option<&str>, session: &Session) -> rusqlite::Result<()> {
+    tx.execute(
+        "UPDATE login SET client_id = coalesce(?1, client_id), access = ?2, refresh = ?3, expires_at = ?4",
+        params![client_id, session.access, session.refresh, session.expires_at],
+    )?;
+    Ok(())
+}
+
+pub fn expire_login(tx: &Transaction) -> rusqlite::Result<()> {
+    tx.execute("UPDATE login SET expires_at = 0 WHERE expires_at IS NOT NULL", [])?;
+    Ok(())
+}
+
+pub fn end_login(tx: &Transaction) -> rusqlite::Result<()> {
+    tx.execute("UPDATE login SET access = NULL, refresh = NULL, expires_at = NULL", [])?;
     Ok(())
 }
 

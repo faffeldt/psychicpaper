@@ -4,14 +4,17 @@ use std::{process::Stdio, time::Duration};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use reqwest::{
-    Client,
+    Client, StatusCode,
     header::{AUTHORIZATION, CONTENT_TYPE, HeaderValue},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::{process::Command, time::timeout};
 
-use crate::config::{AiConfig, Key};
+use crate::{
+    config::{AiConfig, Key},
+    login::Login,
+};
 
 const ANSWER_LIMIT: Duration = Duration::from_secs(180);
 /// The provider's code for a request whose content it does not accept.
@@ -23,6 +26,7 @@ pub struct Ai {
     client: Client,
     url: String,
     key: Key,
+    login: Login,
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -39,7 +43,7 @@ pub struct Call {
 }
 
 impl Ai {
-    pub fn new(config: &AiConfig) -> Result<Self> {
+    pub fn new(config: &AiConfig, login: Login) -> Result<Self> {
         Ok(Self {
             client: Client::builder()
                 .user_agent(concat!("psychicpaper/", env!("CARGO_PKG_VERSION")))
@@ -49,6 +53,7 @@ impl Ai {
                 .context("cannot create the HTTP client")?,
             url: format!("{}/responses", config.url.trim_end_matches('/')),
             key: config.key.clone(),
+            login,
         })
     }
 
@@ -87,6 +92,9 @@ impl Ai {
         let response = request.send().await.map_err(explain)?;
         let status = response.status();
         let body = response.text().await.map_err(explain)?;
+        if status == StatusCode::UNAUTHORIZED && matches!(self.key, Key::ChatGpt) {
+            self.login.distrust_token().await?;
+        }
         if !status.is_success() {
             let details: String = body.chars().take(500).collect();
             if details.contains(REFUSED) {
@@ -101,6 +109,7 @@ impl Ai {
     async fn key(&self) -> Result<Option<String>> {
         let command = match &self.key {
             Key::None => return Ok(None),
+            Key::ChatGpt => return self.login.token().await.map(Some),
             Key::Value(key) => return Ok(Some(key.clone())),
             Key::Command(command) => command,
         };
@@ -239,12 +248,16 @@ fn answer(response: Response) -> Option<Answer> {
 /// A provider for tests, which answers with the given outputs one after the other and records the requests.
 #[cfg(test)]
 pub mod fake {
-    use std::sync::{Arc, Mutex};
+    use std::{
+        path::Path,
+        sync::{Arc, Mutex},
+    };
 
     use axum::{Router, http::HeaderMap, routing::post};
     use tokio::net::TcpListener;
 
     use super::*;
+    use crate::db::Db;
 
     #[derive(Clone, Default)]
     pub struct Requests(Arc<Mutex<Vec<(String, Value)>>>);
@@ -298,7 +311,8 @@ pub mod fake {
             ranking_model: None,
             chat_model: None,
         };
-        (Ai::new(&config).unwrap(), requests)
+        let login = Login::new(Db::open(Path::new(":memory:")).unwrap(), 8080).unwrap();
+        (Ai::new(&config, login).unwrap(), requests)
     }
 }
 
