@@ -211,10 +211,7 @@ mod tests {
         let good = source(&db, "Good").await;
         assert_eq!((good.last_error, good.unread), (None, 1));
         assert_eq!(good.next_fetch_at, HOUR);
-        let articles = db
-            .call(|tx| db::articles(tx, List::Unread { source: None }, 10))
-            .await
-            .unwrap();
+        let articles = db.call(|tx| db::articles(tx, List::Unread, None, 10)).await.unwrap();
         assert_eq!(articles[0].url, format!("{site}/news"));
     }
 
