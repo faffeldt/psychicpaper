@@ -8,6 +8,8 @@ COPY . .
 RUN touch src/main.rs && cargo build --release --locked
 
 FROM alpine:3.24
+# Connects the image with the repository on GitHub.
+LABEL org.opencontainers.image.source=https://github.com/faffeldt/psychicpaper
 RUN adduser -D -u 1000 psychicpaper && install -d -o psychicpaper /data
 COPY --from=build /src/target/release/psychicpaper /usr/local/bin/
 USER psychicpaper

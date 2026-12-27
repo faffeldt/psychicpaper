@@ -14,15 +14,38 @@ and has an agent to talk to.
 
 ## Run it
 
-```sh
-docker build -t psychicpaper .
-docker run -d --name psychicpaper -p 127.0.0.1:8080:8080 -v psychicpaper:/data -e TZ=Europe/Berlin psychicpaper
-```
-
-Or without a container: `cargo run --release`.
-Then open <http://localhost:8080>.
+`cargo run --release`, then open <http://localhost:8080>.
+For a server, see [Host it](#host-it).
 
 There is no login, so keep it on a private network.
+
+## Host it
+
+The image runs on amd64 and arm64. It is private, so the server has to log in once,
+with a [classic GitHub token](https://github.com/settings/tokens/new?scopes=read:packages) that can only read packages:
+
+```sh
+docker login ghcr.io -u faffeldt
+```
+
+Copy [compose.yaml](compose.yaml) to the server and start it:
+
+```sh
+docker compose up -d
+```
+
+It only listens on the server itself. In a tailnet, this gives it an address with HTTPS:
+
+```sh
+tailscale serve --bg 8080
+```
+
+Open that address, go to "Agent" and sign in to ChatGPT. To run it without AI, remove the two models.
+
+- **Update:** `docker compose pull && docker compose up -d`
+- **Back up:** everything is in `/data`. The database contains your ChatGPT login, so keep backups private.
+  Stop the container before you copy the file.
+- **Own user or folder:** any user ID works, as long as it can write to `/data`.
 
 ## Switch on the AI
 
@@ -82,6 +105,9 @@ cargo test
 cargo clippy --all-targets
 cargo fmt --check
 ```
+
+Release: raise the version in `Cargo.toml`, merge it, then push a matching tag such as `v0.1.0`.
+GitHub tests it and publishes the image.
 
 ## Documents
 

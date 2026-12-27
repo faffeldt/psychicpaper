@@ -1,0 +1,18 @@
+services:
+  psychicpaper:
+    image: ghcr.io/faffeldt/psychicpaper:latest
+    # Only this server can reach it. Tailscale or a reverse proxy brings it to the others.
+    ports: ["127.0.0.1:8080:8080"]
+    volumes: ["data:/data"]
+    environment:
+      TZ: Europe/Berlin
+      PSYCHICPAPER_AI_RANKING_MODEL: gpt-6-luna
+      PSYCHICPAPER_AI_CHAT_MODEL: gpt-6.2-sol
+    restart: unless-stopped
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+volumes:
+  data:
