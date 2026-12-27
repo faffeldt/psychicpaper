@@ -14,7 +14,7 @@ async function change(articles, fields) {
 
 const board = document.querySelector(".board");
 
-// Let the server regroup stories, dates and ratings, including an article's copy in Saved.
+// Let the server regroup stories, dates and ratings, including saved articles pinned above the ratings.
 async function updateBoard(articles, fields) {
   await change(articles, fields);
   let page;
@@ -189,7 +189,7 @@ if (board) {
   let dragged;
   function dropTarget(event) {
     if (!dragged) return;
-    const target = event.target.closest("[data-drop-rating], [data-lane]");
+    const target = event.target.closest("[data-drop-save], [data-drop-rating], [data-lane]");
     if (!target || target.contains(dragged) || target.id === "rated") return;
     if (target.id === "unread" && (dragged.dataset.removed === "true" || dragged.dataset.read === "false")) {
       return;
@@ -222,7 +222,7 @@ if (board) {
     const article = dragged;
     attempt(() => {
       if (target.dataset.dropRating) return rate(article, target.dataset.dropRating);
-      if (target.id === "saved") return updateBoard([article], { saved: true });
+      if (target.hasAttribute("data-drop-save")) return updateBoard([article], { saved: true });
       if (target.id === "unread") return move(wholeStory(article), false);
       if (article.dataset.rating) return rate(article, "");
       return move(wholeStory(article), true);

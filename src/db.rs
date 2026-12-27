@@ -229,9 +229,12 @@ pub struct Verdict {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum List {
     Unread,
-    Saved,
     ToRate,
-    Rated,
+    Rated {
+        saved: bool,
+        rating: Option<Rating>,
+        unrated: bool,
+    },
 }
 
 pub fn sources(tx: &Transaction) -> rusqlite::Result<Vec<Source>> {
@@ -359,11 +362,23 @@ pub fn record_failure(tx: &Transaction, source: i64, error: &str, next_fetch_at:
 }
 
 pub fn articles(tx: &Transaction, list: List, source: Option<i64>, limit: u32) -> rusqlite::Result<Vec<Article>> {
-    let (listed_at, filter) = match list {
-        List::Unread => ("a.published_at", "a.read_at IS NULL AND s.removed_at IS NULL"),
-        List::Saved => ("a.saved_at", "a.saved_at IS NOT NULL"),
-        List::ToRate => ("a.read_at", "a.read_at IS NOT NULL AND f.rating IS NULL"),
-        List::Rated => ("f.rated_at", "a.read_at IS NOT NULL AND f.rating IS NOT NULL"),
+    let (listed_at, filter, order, rating) = match list {
+        List::Unread => ("a.published_at", "a.read_at IS NULL AND s.removed_at IS NULL", "", None),
+        List::ToRate => ("a.read_at", "a.read_at IS NOT NULL AND f.rating IS NULL", "", None),
+        List::Rated { saved, rating, unrated } => (
+            "coalesce(a.saved_at, f.rated_at)",
+            if saved {
+                "a.saved_at IS NOT NULL"
+            } else {
+                "(a.saved_at IS NOT NULL OR (a.read_at IS NOT NULL AND f.rating IS NOT NULL))"
+            },
+            "a.saved_at IS NOT NULL DESC,",
+            if unrated {
+                Some("unrated")
+            } else {
+                rating.map(Rating::key)
+            },
+        ),
     };
     tx.prepare(&format!(
         "SELECT a.id, a.url, a.title, a.teaser, s.name, a.published_at, a.read_at IS NOT NULL,
@@ -375,10 +390,11 @@ pub fn articles(tx: &Transaction, list: List, source: Option<i64>, limit: u32) -
              LEFT JOIN feedback f ON f.article_id = a.id
              LEFT JOIN verdicts v ON v.article_id = a.id
          WHERE {filter} AND (?1 IS NULL OR s.id = ?1)
-         ORDER BY {listed_at} DESC, a.published_at DESC, a.id DESC
+           AND (?3 IS NULL OR coalesce(f.rating, 'unrated') = ?3)
+         ORDER BY {order} {listed_at} DESC, a.published_at DESC, a.id DESC
          LIMIT ?2"
     ))?
-    .query_map(params![source, limit], |row| {
+    .query_map(params![source, limit, rating], |row| {
         Ok(Article {
             id: row.get(0)?,
             url: row.get(1)?,
@@ -872,6 +888,11 @@ mod tests {
 
     const GOLEM: i64 = 4;
     const UNREAD: List = List::Unread;
+    const SAVED: List = List::Rated {
+        saved: true,
+        rating: None,
+        unrated: false,
+    };
 
     fn article(external_id: &str, title: &str, published_at: i64) -> NewArticle {
         NewArticle {
@@ -920,11 +941,11 @@ mod tests {
         let db = db_with_two_articles().await;
         db.call(|tx| set_saved(tx, &[1], true, 110)).await.unwrap();
         db.call(|tx| set_read(tx, &[1, 2], true, 120)).await.unwrap();
-        assert_eq!(titles(&db, List::Saved).await, ["Old"]);
+        assert_eq!(titles(&db, SAVED).await, ["Old"]);
 
         db.call(|tx| set_read(tx, &[1, 2], false, 130)).await.unwrap();
         assert_eq!(titles(&db, UNREAD).await, ["New", "Old"]);
-        assert_eq!(titles(&db, List::Saved).await, ["Old"]);
+        assert_eq!(titles(&db, SAVED).await, ["Old"]);
     }
 
     #[tokio::test]
@@ -934,7 +955,7 @@ mod tests {
         db.call(|tx| remove_source(tx, GOLEM, 120)).await.unwrap();
 
         assert!(titles(&db, UNREAD).await.is_empty());
-        assert_eq!(titles(&db, List::Saved).await, ["Old"]);
+        assert_eq!(titles(&db, SAVED).await, ["Old"]);
         let due = db.call(|tx| due_sources(tx, 1000)).await.unwrap();
         assert!(due.iter().all(|source| source.id != GOLEM));
 
@@ -981,7 +1002,7 @@ mod tests {
         drop(db);
 
         let db = Db::open(&path).unwrap();
-        assert_eq!(titles(&db, List::Saved).await, ["Kept"]);
+        assert_eq!(titles(&db, SAVED).await, ["Kept"]);
         assert_eq!(db.call(sources).await.unwrap().len(), 5);
     }
 }

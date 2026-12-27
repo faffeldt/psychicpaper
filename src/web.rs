@@ -67,7 +67,7 @@ impl App {
 pub fn router(app: App) -> Router {
     Router::new()
         .route("/", get(board))
-        .route("/saved", get(|| async { Redirect::to("/#saved") }))
+        .route("/saved", get(|| async { Redirect::to("/?saved=true#rated") }))
         .route("/history", get(|| async { Redirect::to("/#to-rate") }))
         .route("/articles", patch(change_articles))
         .route("/articles/{id}/split", post(split_article))
@@ -143,11 +143,72 @@ impl IntoResponse for Failure {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Copy, Deserialize)]
 struct View {
     source: Option<i64>,
+    #[serde(default)]
+    saved: bool,
+    rating: Option<Rating>,
+    #[serde(default)]
+    unrated: bool,
     #[serde(default = "page_size")]
     limit: u32,
+}
+
+impl View {
+    fn url(self) -> String {
+        let mut query = url::form_urlencoded::Serializer::new(String::new());
+        if let Some(id) = self.source {
+            query.append_pair("source", &id.to_string());
+        }
+        if self.saved {
+            query.append_pair("saved", "true");
+        }
+        if self.unrated {
+            query.append_pair("unrated", "true");
+        } else if let Some(rating) = self.rating {
+            query.append_pair("rating", rating.key());
+        }
+        if self.limit != PAGE_SIZE {
+            query.append_pair("limit", &self.limit.to_string());
+        }
+        let params = query.finish();
+        if params.is_empty() {
+            "/".into()
+        } else {
+            format!("/?{params}")
+        }
+    }
+
+    fn source_url(self, source: Option<i64>) -> String {
+        Self {
+            source,
+            limit: PAGE_SIZE,
+            ..self
+        }
+        .url()
+    }
+
+    fn more_url(self, limit: u32) -> String {
+        Self { limit, ..self }.url()
+    }
+
+    fn saved_url(self) -> String {
+        Self {
+            saved: !self.saved,
+            ..self
+        }
+        .url()
+    }
+
+    fn rating_url(self, rating: Option<Rating>) -> String {
+        Self {
+            rating: rating.filter(|value| self.rating != Some(*value)),
+            unrated: rating.is_none() && !self.unrated,
+            ..self
+        }
+        .url()
+    }
 }
 
 fn page_size() -> u32 {
@@ -158,7 +219,7 @@ fn page_size() -> u32 {
 #[template(path = "articles.html")]
 struct ArticlesPage {
     path: &'static str,
-    selected: Option<i64>,
+    view: View,
     sources: Vec<Source>,
     failing: usize,
     unread: u32,
@@ -249,19 +310,22 @@ async fn board(State(app): State<App>, Query(view): Query<View>) -> Result<Html<
     let needs_login = app.ranking.is_some() && app.needs_login().await?;
     let ranking = app.ranking;
     let (queued_at, queue_ranking) = (now.timestamp().as_second(), ranking.clone());
-    let selected = view.source;
+    let rated = List::Rated {
+        saved: view.saved,
+        rating: view.rating,
+        unrated: view.unrated,
+    };
     let (sources, lists, newest, queue) = app
         .db
         .call(move |tx| {
             let lists = [
                 (List::Unread, "unread", "Unread"),
-                (List::Saved, "saved", "Saved"),
                 (List::ToRate, "to-rate", "To rate"),
-                (List::Rated, "rated", "Rated"),
+                (rated, "rated", "Rated"),
             ]
             .into_iter()
             .map(|(list, key, name)| {
-                let articles = db::articles(tx, list, selected, limit.saturating_add(1))?;
+                let articles = db::articles(tx, list, view.source, limit.saturating_add(1))?;
                 Ok((list, key, name, articles))
             })
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -286,7 +350,7 @@ async fn board(State(app): State<App>, Query(view): Query<View>) -> Result<Html<
         let sections = match list {
             List::Unread if ranking.is_some() => by_score(by_story(articles), &now)?,
             List::Unread => by_day(by_story(articles), &now)?,
-            List::Rated => by_rating(articles, &now)?,
+            List::Rated { .. } => by_rating(articles, &now)?,
             _ => by_day(articles.into_iter().map(|article| (article, vec![])).collect(), &now)?,
         };
         let count = sections.iter().map(|section| section.articles.len()).sum();
@@ -300,7 +364,7 @@ async fn board(State(app): State<App>, Query(view): Query<View>) -> Result<Html<
     }
     let page = ArticlesPage {
         path: "/",
-        selected,
+        view,
         failing: failing(&sources),
         due: sources
             .iter()
@@ -381,7 +445,25 @@ fn by_day(stories: Vec<Story>, now: &ZonedDateTime) -> Result<Vec<Section>> {
 
 fn by_rating(articles: Vec<Article>, now: &ZonedDateTime) -> Result<Vec<Section>> {
     let mut sections = Vec::new();
-    let stories = articles.into_iter().map(|article| (article, vec![])).collect();
+    let mut articles = articles.into_iter().peekable();
+    let mut saved = Vec::new();
+    while let Some(article) = articles.next_if(|article| article.saved) {
+        saved.push(ListedArticle {
+            published: moment(article.published_at, now)?,
+            article,
+            reason: None,
+            same_story: vec![],
+        });
+    }
+    if !saved.is_empty() {
+        sections.push(Section {
+            name: "Saved".into(),
+            rating: None,
+            collapsed: false,
+            articles: saved,
+        });
+    }
+    let stories = articles.map(|article| (article, vec![])).collect();
     for day in by_day(stories, now)? {
         let mut groups = Rating::ALL.map(|rating| Section {
             name: format!("{} · {}", day.name, rating.label()),
@@ -1167,7 +1249,7 @@ mod tests {
         change(&app, r#"{"ids": [1], "saved": true}"#, &[]).await;
         change(&app, r#"{"ids": [1], "read": true}"#, &[]).await;
         let board = page(&app, "/").await;
-        assert!(lane(&board, "saved").contains("Tag 1"));
+        assert!(lane(&board, "rated").contains("Tag 1"));
         assert!(lane(&board, "to-rate").contains("Tag 1"));
     }
 
@@ -1263,8 +1345,42 @@ mod tests {
         };
         assert_eq!(titles("unread"), [false, true]);
         assert_eq!(titles("to-rate"), [true, false]);
-        assert_eq!(titles("saved"), [true, false]);
-        assert!(!lane(&board, "rated").contains("<article"));
+        assert_eq!(titles("rated"), [true, false]);
+    }
+
+    #[tokio::test]
+    async fn saved_articles_lead_rated_once_and_filters_apply_before_pagination() {
+        let app = app();
+        collect(&app, GOLEM, &["Bookmarked", "Both", "Liked", "Weak"]).await;
+        change(&app, r#"{"ids":[1,2],"saved":true}"#, &[]).await;
+        change(&app, r#"{"ids":[2,3],"feedback":{"rating":"interested"}}"#, &[]).await;
+        change(&app, r#"{"ids":[4],"feedback":{"rating":"weak_article"}}"#, &[]).await;
+
+        let board = page(&app, "/").await;
+        assert_order(
+            &board,
+            &[
+                r#"data-lane="unread""#,
+                r#"data-lane="to-rate""#,
+                r#"data-lane="rated""#,
+            ],
+        );
+        let rated = lane(&board, "rated");
+        assert_eq!(rated.matches("<article").count(), 4);
+        assert!(rated.find("Both").unwrap() < rated.find("Liked").unwrap());
+        assert!(rated.find("Bookmarked").unwrap() < rated.find("Liked").unwrap());
+
+        for (query, expected) in [
+            ("saved=true&rating=interested", "Both"),
+            ("unrated=true", "Bookmarked"),
+            ("rating=weak_article&limit=1", "Weak</a>"),
+        ] {
+            let board = page(&app, &format!("/?{query}")).await;
+            let rated = lane(&board, "rated");
+            assert_eq!(rated.matches("<article").count(), 1);
+            assert!(rated.contains(expected));
+            assert!(lane(&board, "unread").contains("Bookmarked"));
+        }
     }
 
     #[tokio::test]
@@ -1349,7 +1465,7 @@ mod tests {
 
         app.db.call(|tx| db::remove_source(tx, GOLEM, 1)).await.unwrap();
         assert!(!can_change_read("to-rate").await);
-        assert!(can_change_read("saved").await);
+        assert!(can_change_read("rated").await);
     }
 
     #[tokio::test]
@@ -1369,7 +1485,8 @@ mod tests {
 
         let first = page(&app, "/?source=4").await;
         assert_eq!(first.matches("Article no.").count(), 200);
-        assert!(first.contains("/?source=4&amp;limit=400#unread-2\""));
+        let first = first.replace("&#38;", "&").replace("&amp;", "&");
+        assert!(first.contains("/?source=4&limit=400#unread-2\""));
 
         let all = page(&app, "/?source=4&limit=400").await;
         assert_eq!(all.matches("Article no.").count(), 201);
