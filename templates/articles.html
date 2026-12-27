@@ -100,9 +100,15 @@
   {% endif %}
   </div>
 
+  <nav class="lane-tabs" aria-label="Board columns">
+    {% for lane in lanes %}
+    <a href="#{{ lane.key }}">{{ lane.name }} <span>{{ lane.count }}</span></a>
+    {% endfor %}
+  </nav>
+
   <div class="board">
   {% for lane in lanes %}
-  <section id="{{ lane.key }}" tabindex="-1" data-lane="{{ lane.key }}">
+  <section id="{{ lane.key }}" tabindex="-1" aria-label="{{ lane.name }}" data-lane="{{ lane.key }}">
     <header>
       <h2>{{ lane.name }} <span>{{ lane.count }}</span></h2>
       {% if lane.key == "rated" %}
