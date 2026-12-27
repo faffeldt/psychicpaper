@@ -38,6 +38,11 @@ body {
   overflow-wrap: anywhere;
 }
 
+body:has(main[data-list]) {
+  max-width: 100rem;
+  padding-inline: clamp(1rem, 3vw, 3rem);
+}
+
 h1, h2, h3, p, dl, dd {
   margin: 0;
 }
@@ -193,14 +198,37 @@ section > h2 {
   font-weight: 600;
 }
 
+.entries {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 27rem), 1fr));
+  gap: 1rem;
+  margin-top: 1rem;
+}
+
+.entries article {
+  display: flex;
+  flex-direction: column;
+  padding: 1rem 1rem 0.5rem;
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
+}
+
+.entries footer {
+  margin-top: auto;
+  padding-top: 0.5rem;
+}
+
 article {
   scroll-margin: 4rem 0 1rem;
-  padding: 1.25rem 0 0.5rem;
-  border-bottom: 1px solid var(--line);
 }
 
 article:has(h3 a:focus-visible) {
-  box-shadow: -0.5rem 0 var(--paper), -0.875rem 0 var(--highlight);
+  outline: 3px solid var(--highlight);
+  background: color-mix(in srgb, var(--highlight) 7%, var(--paper));
+}
+
+h3 a:focus-visible {
+  outline: none;
 }
 
 h3 {
