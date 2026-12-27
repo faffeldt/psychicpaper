@@ -37,10 +37,10 @@
 
   <div class="toolbar">
   <nav class="filters" aria-label="Filter by source">
-    <a href="/"{% if selected.is_none() %} aria-current="true"{% endif %}>
+    <a href="{{ view.source_url(None) }}"{% if view.source.is_none() %} aria-current="true"{% endif %}>
       All <span data-unread>{{ unread }}</span></a>
     {% for source in sources %}
-    <a href="/?source={{ source.id }}"{% if selected.as_ref() == Some(source.id) %} aria-current="true"{% endif %}>
+    <a href="{{ view.source_url(Some(*source.id)) }}"{% if view.source.as_ref() == Some(source.id) %} aria-current="true"{% endif %}>
       {{ source.name }} <span data-unread="{{ source.id }}">{{ source.unread }}</span></a>
     {% endfor %}
   </nav>
@@ -103,9 +103,31 @@
   <div class="board">
   {% for lane in lanes %}
   <section id="{{ lane.key }}" tabindex="-1" data-lane="{{ lane.key }}">
-    <h2>{{ lane.name }} <span>{{ lane.count }}</span></h2>
+    <header>
+      <h2>{{ lane.name }} <span>{{ lane.count }}</span></h2>
+      {% if lane.key == "rated" %}
+      <nav class="rating-filters" aria-label="Filter rated articles">
+        <a class="button" href="{{ view.saved_url() }}#rated" title="Saved only" aria-label="Saved only"
+          {% if view.saved %}aria-current="true"{% endif %}>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#bookmark"/></svg>
+        </a>
+        <a class="button" href="{{ view.rating_url(None) }}#rated" title="Unrated" aria-label="Unrated"
+          {% if view.unrated %}aria-current="true"{% endif %}>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8" stroke-dasharray="3 4"/></svg>
+        </a>
+        {% for option in Rating::ALL %}
+        <a class="button" href="{{ view.rating_url(Some(*option)) }}#rated"
+          title="{{ option.label() }}" aria-label="{{ option.label() }}"
+          {% if view.rating.as_ref() == Some(option) %}aria-current="true"{% endif %}>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#{{ option.key() }}"/></svg>
+        </a>
+        {% endfor %}
+      </nav>
+      {% endif %}
+    </header>
     {% if lane.key == "rated" %}
     <div class="drop-ratings">
+      <div data-drop-save>Save</div>
       {% for option in Rating::ALL %}
       <div data-drop-rating="{{ option.key() }}">{{ option.label() }}</div>
       {% endfor %}
@@ -209,14 +231,18 @@
       {% when "unread" %}
       {% if sources.is_empty() %}
       <a href="/sources">Add your first source</a>
-      {% else if selected.is_some() %}
-      Nothing unread from this source. <a href="/">Show all sources</a>
+      {% else if view.source.is_some() %}
+      Nothing unread from this source. <a href="{{ view.source_url(None) }}">Show all sources</a>
       {% else %}
       You are all caught up.
       {% endif %}
-      {% when "saved" %}Bookmark an article to keep it here.
       {% when "to-rate" %}Articles you read appear here until you rate them.
-      {% else %}Use the rating icons or press 1, 2 or 3 on a focused card.
+      {% else %}
+      {% if view.saved || view.unrated || view.rating.is_some() %}
+      No articles match these filters.
+      {% else %}
+      Save an article or rate it with the icons or keys 1, 2 and 3.
+      {% endif %}
       {% endmatch %}
     </div>
     {% endfor %}
@@ -226,8 +252,8 @@
     </button>
     {% endif %}
     {% if let Some(more) = lane.more %}
-    <a class="button" href="/?{% if let Some(id) = selected %}source={{ id }}&amp;{% endif -%}
-      limit={{ more.limit }}#{{ lane.key }}-{{ more.last_id }}" aria-label="Show more" title="Show more">
+    <a class="button" href="{{ view.more_url(*more.limit) }}#{{ lane.key }}-{{ more.last_id }}"
+      aria-label="Show more" title="Show more">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 6 6 6-6M6 13l6 6 6-6"/></svg>
     </a>
     {% endif %}
