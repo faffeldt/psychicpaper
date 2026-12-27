@@ -33,7 +33,9 @@ async function updateBoard(articles, fields) {
     const cards = column.querySelector(".cards");
     const scroll = cards.scrollTop;
     if (cards.querySelector("details[open]")) next.querySelector("details")?.setAttribute("open", "");
-    column.querySelector("h2 span").textContent = next.querySelector("h2 span").textContent;
+    const count = next.querySelector("h2 span").textContent;
+    column.querySelector("h2 span").textContent = count;
+    document.querySelector(`.lane-tabs a[href="#${column.id}"] span`).textContent = count;
     cards.replaceChildren(...next.querySelector(".cards").children);
     cards.scrollTop = scroll;
   }
@@ -185,6 +187,16 @@ function toggleComment(article) {
 }
 
 if (board) {
+  const tabs = document.querySelector(".lane-tabs");
+  const visibleLane = new IntersectionObserver((entries) => {
+    for (const entry of entries) {
+      const tab = tabs.querySelector(`a[href="#${entry.target.id}"]`);
+      if (entry.intersectionRatio >= 0.5) tab.setAttribute("aria-current", "location");
+      else tab.removeAttribute("aria-current");
+    }
+  }, { root: board, threshold: 0.5 });
+  for (const lane of board.children) visibleLane.observe(lane);
+
   document.querySelector(".filters [aria-current]")?.scrollIntoView({ block: "nearest", inline: "nearest" });
   let dragged;
   function dropTarget(event) {
