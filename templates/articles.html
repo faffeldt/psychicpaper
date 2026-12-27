@@ -178,6 +178,12 @@
           {% endfor %}
         </div>
         <div class="actions">
+          <button type="button" data-comment aria-label="Comment" title="Comment" aria-expanded="false"
+            aria-controls="note-{{ lane.key }}-{{ article.id }}" aria-describedby="{{ lane.key }}-{{ article.id }}">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-6 4V6a2 2 0 0 1 2-2Z"/>
+            </svg>
+          </button>
           {% if !article.source_removed || !article.read %}
           <button type="button" data-mark="read" aria-describedby="{{ lane.key }}-{{ article.id }}">
             {% call action("off", "Mark as read", "read") %}{% endcall %}
@@ -189,10 +195,10 @@
             {% call action("on", "Unsave", "bookmark") %}{% endcall %}
           </button>
         </div>
-        <input class="note"
+        <input class="note" hidden id="note-{{ lane.key }}-{{ article.id }}"
           data-note value="{{ article.note.as_deref().unwrap_or_default() }}"
           maxlength="200" autocomplete="off"
-          placeholder="Why? (optional)" aria-label="Note" aria-describedby="{{ lane.key }}-{{ article.id }}">
+          placeholder="Add a comment" aria-label="Comment" aria-describedby="{{ lane.key }}-{{ article.id }}">
       </footer>
     </article>
     {% endfor %}

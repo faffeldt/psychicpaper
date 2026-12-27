@@ -460,8 +460,12 @@ article .note {
   margin: 0.5rem 0;
 }
 
-[data-rating=""] .note {
+[data-rating=""] [data-comment] {
   display: none;
+}
+
+article:has(.note:not(:placeholder-shown)) [data-comment] svg {
+  fill: currentColor;
 }
 
 .visually-hidden {

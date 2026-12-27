@@ -47,7 +47,7 @@ async function updateBoard(articles, fields) {
   if (same && active.matches("[data-note]")) {
     const input = same.querySelector("[data-note]");
     input.value = active.value;
-    input.focus();
+    toggleComment(same);
   } else {
     focusArticle(same ?? remaining[row] ?? remaining.at(-1), lane);
   }
@@ -176,6 +176,14 @@ function rate(article, rating) {
   return updateBoard([article], { feedback: rating ? { rating, note } : null });
 }
 
+function toggleComment(article) {
+  const input = article.querySelector("[data-note]");
+  const button = article.querySelector("[data-comment]");
+  input.hidden = !input.hidden;
+  button.setAttribute("aria-expanded", !input.hidden);
+  (input.hidden ? button : input).focus();
+}
+
 if (board) {
   document.querySelector(".filters [aria-current]")?.scrollIntoView({ block: "nearest", inline: "nearest" });
   let dragged;
@@ -252,6 +260,8 @@ document.addEventListener("click", (event) => {
     const field = button.dataset.mark;
     const value = article.dataset[field] === "false";
     attempt(() => (field === "read" ? move(wholeStory(article), value) : updateBoard([article], { saved: value })));
+  } else if (button?.hasAttribute("data-comment")) {
+    toggleComment(article);
   } else if (button?.dataset.split !== undefined) {
     attempt(() => split(button.closest("[data-id]").dataset.id));
   } else if (button?.dataset.rate) {
@@ -338,6 +348,11 @@ moves.h = moves.ArrowLeft;
 
 document.addEventListener("keydown", (event) => {
   if (event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
+  if (event.target.matches("[data-note]") && event.key === "Enter" && !event.isComposing) {
+    event.preventDefault();
+    toggleComment(event.target.closest("article"));
+    return;
+  }
   if (event.target.closest("input, textarea")) return;
   const article = event.target.closest(".board article");
   if (article && ["1", "2", "3"].includes(event.key)) {
