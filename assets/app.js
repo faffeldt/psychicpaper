@@ -31,7 +31,7 @@ async function move(articles, read) {
   await mark(moved, "read", read);
   if (!moved.length || moved.some(isShown)) return;
   if (moved.some((article) => article.contains(document.activeElement))) {
-    focusArticle(neighbour("next") ?? neighbour("previous"));
+    focusArticle(neighbour("next") ?? neighbour("previous"), document.activeElement.closest("[data-lane]"));
   }
   const undo = document.querySelector("#undo").content.firstElementChild.cloneNode(true);
   undo.addEventListener("click", () => attempt(() => mark(moved, "read", !read)));
@@ -164,9 +164,9 @@ async function rate(article, rating) {
   const focused = article.contains(document.activeElement);
   const next = focused && (neighbour("next") ?? neighbour("previous"));
   const destination = document.querySelector(`[data-lane="${rating}"]`);
-  destination.querySelector("h2").after(article);
+  destination.querySelector(".cards").prepend(article);
   countCards();
-  if (focused) focusArticle(next ?? article);
+  if (focused) focusArticle(next, lane);
 }
 
 function countCards() {
@@ -263,25 +263,43 @@ document.addEventListener("keydown", (event) => {
   if (!document.querySelector("#send").disabled) event.target.form.requestSubmit();
 });
 
+function visibleArticles(scope) {
+  return [...scope.querySelectorAll("article")].filter(isShown);
+}
+
 /** The closest article before or after the focused element, or after the place that "Show more" jumped to. */
 function neighbour(direction) {
   const focused = document.activeElement;
   const start = focused === document.body ? (document.querySelector(":target") ?? focused) : focused;
   const from = start.closest("article") ?? start;
-  const articles = [...document.querySelectorAll("article")].filter(isShown);
+  const scope = from.closest("[data-lane]") ?? document;
+  const articles = visibleArticles(scope);
   return direction === "next"
     ? articles.find((article) => from.compareDocumentPosition(article) & Node.DOCUMENT_POSITION_FOLLOWING)
     : articles.findLast((article) => from.compareDocumentPosition(article) & Node.DOCUMENT_POSITION_PRECEDING);
 }
 
 /** Focuses the title link, so that Enter opens the article without any code. */
-function focusArticle(article) {
-  article?.querySelector("h3 a").focus({ preventScroll: true });
-  article?.scrollIntoView({ block: "nearest" });
-  return article;
+function focusArticle(article, emptyLane) {
+  const target = article ?? emptyLane;
+  if (!target) return;
+  (article ? article.querySelector("h3 a") : emptyLane).focus({ preventScroll: true });
+  target.scrollIntoView({ block: "nearest", inline: "nearest" });
+  return target;
 }
 
-function openFilter(direction) {
+function moveSideways(direction) {
+  const lane = document.activeElement.closest("[data-lane]");
+  if (lane) {
+    const target = lane[`${direction}ElementSibling`];
+    if (target) {
+      const row = visibleArticles(lane).indexOf(document.activeElement.closest("article"));
+      const cards = visibleArticles(target);
+      focusArticle(cards[Math.max(0, row)] ?? cards.at(-1), target);
+    }
+    return true;
+  }
+
   const filter = document.querySelector(".filters [aria-current]")?.[`${direction}ElementSibling`];
   filter?.click();
   return filter;
@@ -290,8 +308,8 @@ function openFilter(direction) {
 const moves = {
   ArrowDown: () => focusArticle(neighbour("next")),
   ArrowUp: () => focusArticle(neighbour("previous")),
-  ArrowRight: () => openFilter("next"),
-  ArrowLeft: () => openFilter("previous"),
+  ArrowRight: () => moveSideways("next"),
+  ArrowLeft: () => moveSideways("previous"),
 };
 moves.j = moves.ArrowDown;
 moves.k = moves.ArrowUp;
@@ -307,8 +325,8 @@ document.addEventListener("keydown", (event) => {
     if (!event.repeat) article.querySelectorAll("[data-rate]")[Number(event.key) - 1].click();
     return;
   }
-  // Without anywhere to move, the arrow keys still scroll the page.
-  if (moves[event.key]?.()) event.preventDefault();
+  const move = moves[event.key];
+  if (move && (move() || event.target.closest("[data-lane]"))) event.preventDefault();
 });
 
 followAgent();
