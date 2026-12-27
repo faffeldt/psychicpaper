@@ -17,7 +17,9 @@
   </nav>
   {% endif %}
 
-  {% if let Some(problem) = ranking_problem %}
+  {% if needs_login %}
+  <p class="notice">New articles stay unranked until you <a href="/login">sign in to ChatGPT</a>.</p>
+  {% else if let Some(problem) = ranking_problem %}
   <p class="notice error">Ranking is paused: {{ problem }}. New articles stay unranked until it works again.</p>
   {% endif %}
 

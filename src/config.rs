@@ -23,6 +23,8 @@ pub struct AiConfig {
 #[derive(Clone)]
 pub enum Key {
     None,
+    /// Signed in on the login page.
+    ChatGpt,
     Value(String),
     /// Prints the key. Meant for logins that expire, where another program keeps them fresh.
     Command(String),
@@ -78,7 +80,7 @@ fn ai(var: impl Fn(&str) -> Option<String>) -> Result<Option<AiConfig>> {
         (None, Some(command)) => Key::Command(command),
         // A model on the own computer usually needs no key.
         (None, None) if url != DEFAULT_AI_URL => Key::None,
-        (None, None) => bail!("an AI model needs PSYCHICPAPER_AI_KEY or PSYCHICPAPER_AI_KEY_COMMAND"),
+        (None, None) => Key::ChatGpt,
     };
     Ok(Some(AiConfig {
         url,
@@ -133,6 +135,15 @@ mod tests {
     }
 
     #[test]
+    fn openai_without_a_key_uses_the_chatgpt_login() {
+        let ai = config(&[("PSYCHICPAPER_AI_RANKING_MODEL", "small")])
+            .unwrap()
+            .ai
+            .unwrap();
+        assert!(matches!(ai.key, Key::ChatGpt));
+    }
+
+    #[test]
     fn every_setting_is_used() {
         let config = config(&[
             ("PSYCHICPAPER_LISTEN", "0.0.0.0:9000"),
@@ -160,7 +171,6 @@ mod tests {
         let model = ("PSYCHICPAPER_AI_RANKING_MODEL", "small");
         let key = ("PSYCHICPAPER_AI_KEY", "secret");
         assert!(config(&[model, key]).is_ok());
-        assert!(config(&[model]).is_err());
         assert!(config(&[model, key, ("PSYCHICPAPER_AI_KEY_COMMAND", "print-key")]).is_err());
         assert!(config(&[model, key, ("PSYCHICPAPER_AI_URL", "localhost")]).is_err());
     }

@@ -624,3 +624,12 @@ input[aria-invalid] {
 .hint {
   margin: 0.5rem 0 1.25rem;
 }
+
+.steps {
+  margin-top: 1rem;
+  padding-left: 1.5rem;
+}
+
+.steps li + li {
+  margin-top: 0.5rem;
+}

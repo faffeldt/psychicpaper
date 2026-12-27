@@ -4,6 +4,7 @@ mod collect;
 mod config;
 mod db;
 mod feed;
+mod login;
 mod rank;
 mod web;
 
@@ -39,9 +40,11 @@ async fn run() -> Result<()> {
     let config = config::Config::from_env()?;
     let db = db::Db::open(&config.db)?;
     let wake = Arc::new(Notify::new());
+    let login = login::Login::new(db.clone(), config.listen.port())?;
+    let uses_login = matches!(&config.ai, Some(ai) if matches!(ai.key, config::Key::ChatGpt));
     let (ranker, agent) = match config.ai {
         Some(config) => {
-            let ai = ai::Ai::new(&config)?;
+            let ai = ai::Ai::new(&config, login.clone())?;
             let ranker = config.ranking_model.map(|model| rank::Ranker {
                 db: db.clone(),
                 ai: ai.clone(),
@@ -65,6 +68,7 @@ async fn run() -> Result<()> {
         wake: wake.clone(),
         ranking: ranker.as_ref().map(|ranker| ranker.ranking.clone()),
         agent,
+        login: uses_login.then_some(login),
     };
     let ranking = async {
         match ranker {
