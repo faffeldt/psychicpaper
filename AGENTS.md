@@ -1,6 +1,5 @@
 # Serve the app
 
-Always start it with AI, this counts as my approval to use the ChatGPT plan behind pi.
 Without AI, ranking, tags, the queue and the agent are missing or idle, which looks like lost features.
 
 1. Check the login, exit code 0 means AI is available.
