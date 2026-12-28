@@ -36,6 +36,7 @@ function showBoard(page) {
   filters.replaceChildren(...page.querySelector(".filters").children);
   filters.scrollLeft = offset;
   showProgress(page);
+  markNew();
 }
 
 /** Shows how far the check and the ranking are, without touching the articles. */
@@ -54,6 +55,27 @@ function showProgress(page) {
       if (old.innerHTML !== current.innerHTML) old.innerHTML = current.innerHTML;
     });
   }
+}
+
+/** Marks the latest arrivals in Unread. They stay marked until something newer arrives. */
+function markNew() {
+  const { newest, due } = board.dataset;
+  let { seen = newest, newSince = seen } = localStorage;
+  if (newest !== seen) newSince = seen;
+  // The sources of one check answer one after the other, and everything they bring is new.
+  if (due === "0") Object.assign(localStorage, { seen: newest, newSince });
+  const unread = board.querySelector("#unread");
+  for (const item of unread.querySelectorAll("[data-id]")) {
+    // On the very first visit everything is new, so marking it would not help.
+    item.toggleAttribute("data-new", newSince > 0 && item.dataset.id - newSince > 0);
+  }
+  const label = (scope) => `${scope.querySelectorAll("[data-new]").length} new`;
+  const toggle = unread.querySelector("[data-only-new]");
+  toggle.textContent = label(unread);
+  toggle.hidden = !unread.querySelector("[data-new]");
+  if (toggle.hidden) toggle.setAttribute("aria-pressed", false);
+  const collapsed = unread.querySelector("details:has([data-new])");
+  if (collapsed) collapsed.querySelector("summary").dataset.arrived = label(collapsed);
 }
 
 // Let the server regroup stories, dates and ratings, including saved articles pinned above the ratings.
@@ -321,6 +343,8 @@ document.addEventListener("click", (event) => {
   } else if (button?.dataset.rate) {
     const rating = article.dataset.rating === button.dataset.rate ? "" : button.dataset.rate;
     attempt(() => rate(article, rating));
+  } else if (button?.dataset.onlyNew !== undefined) {
+    button.setAttribute("aria-pressed", button.getAttribute("aria-pressed") === "false");
   } else if (button?.dataset.check !== undefined) {
     checkSources(button);
   } else if (button?.dataset.markAll !== undefined) {
@@ -420,6 +444,7 @@ document.addEventListener("keydown", (event) => {
 
 followAgent();
 if (board) {
+  markNew();
   followBoard();
   document.addEventListener("visibilitychange", () => wakeUp());
 }

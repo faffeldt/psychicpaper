@@ -34,7 +34,7 @@ Without that data, the page falls back to newest first.
 - Retry a failing source after 5 minutes, then double the pause each time, up to once a day
 - Daily page: unread articles by day, newest first, filter per source with unread counts
 - The daily page works like an inbox: opening an article or marking it as read moves it to the history, with undo
-- New articles and a finished ranking show up without a reload
+- New articles and a finished ranking show up without a reload, and the latest arrivals are marked as new
 - Save, and a saved page
 - Sources page: add, remove, see errors
 - Container image, health check, clean shutdown, settings through environment variables
