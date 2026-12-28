@@ -1,6 +1,7 @@
 "use strict";
 
 let lastAction = Promise.resolve();
+let wakeUp;
 
 async function change(articles, fields) {
   const response = await fetch("/articles", {
@@ -14,20 +15,11 @@ async function change(articles, fields) {
 
 const board = document.querySelector(".board");
 
-// Let the server regroup stories, dates and ratings, including saved articles pinned above the ratings.
-async function updateBoard(articles, fields) {
-  await change(articles, fields);
-  let page;
-  try {
-    page = await loadPart(".reader", location.pathname + location.search);
-  } catch (error) {
-    console.error(error);
-    return "Saved. Reload the board to see the change.";
-  }
-  const active = document.activeElement;
-  const lane = active.closest("[data-lane]");
-  const card = active.closest("article");
-  const row = lane && visibleArticles(lane).indexOf(card);
+function loadBoard() {
+  return loadPart(location.pathname + location.search);
+}
+
+function showBoard(page) {
   for (const column of board.querySelectorAll("[data-lane]")) {
     const next = page.querySelector(`#${column.id}`);
     const cards = column.querySelector(".cards");
@@ -43,6 +35,42 @@ async function updateBoard(articles, fields) {
   const offset = filters.scrollLeft;
   filters.replaceChildren(...page.querySelector(".filters").children);
   filters.scrollLeft = offset;
+  showProgress(page);
+}
+
+/** Shows how far the check and the ranking are, without touching the articles. */
+function showProgress(page) {
+  Object.assign(board.dataset, page.querySelector(".board").dataset);
+  const update = (part, apply) => {
+    const [old, current] = [document, page].map((parent) => parent.querySelector(part));
+    if (old && current) apply(old, current);
+  };
+  for (const part of ["[data-rank-again]", "[data-cancel]", ".queue"]) {
+    update(part, (old, current) => (old.hidden = current.hidden));
+  }
+  // Only the content changes, so an open queue stays open and keeps its place.
+  for (const part of ["#notice", ".queue summary", ".queued"]) {
+    update(part, (old, current) => {
+      if (old.innerHTML !== current.innerHTML) old.innerHTML = current.innerHTML;
+    });
+  }
+}
+
+// Let the server regroup stories, dates and ratings, including saved articles pinned above the ratings.
+async function updateBoard(articles, fields) {
+  await change(articles, fields);
+  let page;
+  try {
+    page = await loadBoard();
+  } catch (error) {
+    console.error(error);
+    return "Saved. Reload the board to see the change.";
+  }
+  const active = document.activeElement;
+  const lane = active.closest("[data-lane]");
+  const card = active.closest("article");
+  const row = lane && visibleArticles(lane).indexOf(card);
+  showBoard(page);
   if (!lane) return;
   const remaining = visibleArticles(lane);
   const same = remaining.find((item) => item.dataset.id === card?.dataset.id);
@@ -53,6 +81,24 @@ async function updateBoard(articles, fields) {
   } else {
     focusArticle(same ?? remaining[row] ?? remaining.at(-1), lane);
   }
+}
+
+/** Shows what changed without me. The article I am looking at stays where it is, unless I am at the top. */
+async function refreshBoard() {
+  const page = await loadBoard();
+  // The next sync tries again.
+  if (board.matches(".dragging") || document.activeElement.matches("[data-note]")) return;
+  const cards = board.querySelector("#unread .cards");
+  const { top } = cards.getBoundingClientRect();
+  const visible = visibleArticles(cards).find((article) => article.getBoundingClientRect().bottom > top);
+  const position = visible?.getBoundingClientRect().top;
+  const focused = document.activeElement.closest(".board article");
+  const [visibleId, focusedId] = [visible, focused].map((article) => article?.querySelector("h4").id);
+  showBoard(page);
+  const find = (id) => document.getElementById(id)?.closest("article");
+  const same = find(visibleId);
+  if (cards.scrollTop && same && isShown(same)) cards.scrollTop += same.getBoundingClientRect().top - position;
+  find(focusedId)?.querySelector("h4 a").focus({ preventScroll: true });
 }
 
 async function move(articles, read) {
@@ -100,23 +146,37 @@ async function followAgent() {
   document.querySelector("#send")?.removeAttribute("disabled");
 }
 
-async function loadPart(selector, path = "/?limit=1") {
-  const response = await fetch(path);
+async function loadPart(path) {
+  const response = await fetch(path, { signal: AbortSignal.timeout(10_000) });
   if (!response.ok) throw new Error(`GET ${path} answered ${response.status}`);
-  return new DOMParser().parseFromString(await response.text(), "text/html").querySelector(selector);
+  return new DOMParser().parseFromString(await response.text(), "text/html").querySelector(".reader");
 }
 
-function linkTo(href, text) {
-  const link = document.createElement("a");
-  link.href = href;
-  link.textContent = text;
-  return link;
+/** Loads the board again when there are new articles, and once when a ranking is done. */
+async function sync() {
+  const page = await loadPart("/?limit=1");
+  const was = board.dataset;
+  const now = { ...page.querySelector(".board").dataset };
+  const isRanked = now.running !== "true" && (was.running === "true" || now.left - was.left < 0);
+  if (now.newest !== was.newest || isRanked) await enqueue(refreshBoard);
+  else showProgress(page);
+  return now;
 }
 
-/** The list stays as it is until I ask for the new articles. */
+async function followBoard() {
+  for (;;) {
+    const isBusy = board.dataset.due > 0 || board.dataset.left > 0;
+    await new Promise((resolve) => {
+      wakeUp = resolve;
+      setTimeout(resolve, isBusy ? 2000 : 30_000);
+    });
+    if (!document.hidden) await sync().catch(console.error);
+  }
+}
+
 async function checkSources(button) {
-  const check = button.closest("#check");
-  const status = check.querySelector("[role=status]");
+  const status = document.querySelector("#check [role=status]");
+  const { newest } = board.dataset;
   const spinner = document.createElement("span");
   spinner.className = "spinner";
   button.disabled = true;
@@ -127,45 +187,23 @@ async function checkSources(button) {
     let now;
     do {
       await new Promise((resolve) => setTimeout(resolve, 1000));
-      now = (await loadPart("#check")).dataset;
+      now = await sync();
     } while (now.due !== "0");
-    const found = now.newest - check.dataset.newest;
-    const news = found === 1 ? "1 new article." : `${found || "No"} new articles.`;
-    status.replaceChildren(`${news} `);
-    if (found) status.append(linkTo(location.pathname + location.search, "Show"), " ");
-    if (now.failing !== "0") status.append(linkTo("/sources", `${now.failing} failing`));
+    const found = now.newest - newest;
+    status.replaceChildren(found === 1 ? "1 new article." : `${found || "No"} new articles.`);
+    if (now.failing !== "0") {
+      const link = document.createElement("a");
+      link.href = "/sources";
+      link.textContent = `${now.failing} failing`;
+      status.append(link);
+    }
+    wakeUp();
   } catch (error) {
     console.error(error);
     status.textContent = "The check did not work. Try again in a moment.";
   } finally {
     button.disabled = false;
   }
-}
-
-/** Shows the progress of the ranking. The list stays as it is until I ask for the new one. */
-async function followRanking() {
-  const ranking = document.querySelector("#ranking");
-  const queue = ranking?.querySelector(".queue");
-  if (!queue) return;
-  const cancel = ranking.querySelector("[data-cancel]");
-  while (ranking.dataset.left !== "0") {
-    await new Promise((resolve) => setTimeout(resolve, 2000));
-    try {
-      const next = await loadPart("#ranking");
-      ranking.dataset.left = next?.dataset.left ?? "0";
-      cancel.hidden = next?.querySelector("[data-cancel]").hidden ?? true;
-      // Only the content changes, so an open queue stays open and keeps its place.
-      for (const part of ["summary", ".queued"]) {
-        const [old, current] = [queue, next].map((parent) => parent?.querySelector(part));
-        if (current && current.innerHTML !== old.innerHTML) old.innerHTML = current.innerHTML;
-      }
-    } catch (error) {
-      console.error(error);
-    }
-  }
-  queue.remove();
-  const show = linkTo(location.pathname + location.search, "Show the new order");
-  ranking.querySelector("[role=status]").replaceChildren("Ranking is done. ", show);
 }
 
 async function markAll() {
@@ -247,14 +285,18 @@ if (board) {
   });
 }
 
-/**
- * Runs actions one after the other, so each one starts from the result of the one before.
- * What a click means is decided before that, so an impatient second click repeats the first instead of undoing it.
- */
+/** Runs actions one after the other, so each one starts from the result of the one before. */
+function enqueue(action) {
+  const result = lastAction.then(action);
+  lastAction = result.catch(() => {});
+  return result;
+}
+
+/** What a click means is decided before this, so an impatient second click repeats the first instead of undoing it. */
 function attempt(action) {
   const message = document.querySelector("#message");
   message.textContent = "";
-  lastAction = lastAction.then(async () => {
+  enqueue(async () => {
     try {
       const hint = await action();
       if (hint) message.replaceChildren(...[hint].flat());
@@ -377,7 +419,10 @@ document.addEventListener("keydown", (event) => {
 });
 
 followAgent();
-followRanking();
+if (board) {
+  followBoard();
+  document.addEventListener("visibilitychange", () => wakeUp());
+}
 
 document.addEventListener("change", (event) => {
   const article = event.target.closest("[data-note]")?.closest("article");

@@ -1116,6 +1116,7 @@ mod tests {
         assert!(!page(&app, "/").await.contains("waiting to be ranked"));
         assert_eq!(send(&app, rank_again()).await.0, StatusCode::SEE_OTHER);
         let unread = page(&app, "/").await;
+        assert!(unread.contains(r#"data-left="1" data-running="false""#));
         assert!(unread.contains("1 article waiting to be ranked") && unread.contains("50 · Because"));
         assert!(unread.contains("Up next (1)") && unread.contains("<li>Neue CPU <span>Golem</span></li>"));
 

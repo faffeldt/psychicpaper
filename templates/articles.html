@@ -29,11 +29,13 @@
     </defs>
   </svg>
 
+  <div id="notice">
   {% if needs_login %}
   <p class="notice">New articles stay unranked until you <a href="/login">sign in to ChatGPT</a>.</p>
   {% else if let Some(problem) = ranking_problem %}
   <p class="notice error">Ranking is paused: {{ problem }}. New articles stay unranked until it works again.</p>
   {% endif %}
+  </div>
 
   <div class="toolbar">
   <nav class="filters" aria-label="Filter by source">
@@ -46,7 +48,7 @@
   </nav>
 
   {% if !sources.is_empty() %}
-  <div id="check" data-due="{{ due }}" data-newest="{{ newest }}" data-failing="{{ failing }}">
+  <div id="check">
     <button type="button" data-check aria-label="Check for new articles" title="Check for new articles">
       <svg viewBox="0 0 24 24" aria-hidden="true">
         <path d="M21 4v6h-6M3 20v-6h6M21 10a9 9 0 0 0-17-2M3 14a9 9 0 0 0 17 2"/>
@@ -54,10 +56,10 @@
     </button>
     <p role="status"></p>
   </div>
-  {% if let Some(queue) = queue && has_unread %}
+  {% if let Some(queue) = queue %}
   {% let left = queue.left() %}
-  <div id="ranking" data-left="{{ left }}">
-    <form method="post" action="/rank">
+  <div id="ranking">
+    <form method="post" action="/rank" data-rank-again{% if unread == 0 %} hidden{% endif %}>
       <button aria-label="Rank again" title="Rank again">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 20V4m-4 4 4-4 4 4m3-2h8m-8 6h6m-6 6h4"/></svg>
       </button>
@@ -67,14 +69,13 @@
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h14v14H5z"/></svg>
       </button>
     </form>
-    {% if left > 0 %}
-    <details class="queue">
+    <details class="queue"{% if left == 0 %} hidden{% endif %}>
       <summary>
         {% if queue.is_running %}
         <span class="spinner"></span>
         Ranking, {{ queue.done }} of {{ queue.done + left }} done
         <progress value="{{ queue.done }}" max="{{ queue.done + left }}" aria-hidden="true"></progress>
-        {% else %}
+        {% else if left > 0 %}
         {{ left }} article{{ left|pluralize }} waiting to be ranked
         {% endif %}
       </summary>
@@ -93,8 +94,6 @@
         {% endif %}
       </div>
     </details>
-    {% endif %}
-    <p role="status"></p>
   </div>
   {% endif %}
   {% endif %}
@@ -106,7 +105,8 @@
     {% endfor %}
   </nav>
 
-  <div class="board">
+  <div class="board" data-due="{{ due }}" data-newest="{{ newest }}" data-failing="{{ failing }}"
+    {% if let Some(queue) = queue %}data-left="{{ queue.left() }}" data-running="{{ queue.is_running }}"{% endif %}>
   {% for lane in lanes %}
   <section id="{{ lane.key }}" tabindex="-1" aria-label="{{ lane.name }}" data-lane="{{ lane.key }}">
     <header>
