@@ -258,7 +258,12 @@ summary[data-arrived]::after {
   white-space: nowrap;
 }
 
-article[data-new] > h4::before,
+article[data-new] > h4::before {
+  content: "New";
+  float: right;
+  margin-left: 0.5rem;
+}
+
 li[data-new] > span::before {
   content: "New";
   margin-right: 0.25rem;
