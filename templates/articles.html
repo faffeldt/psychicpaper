@@ -111,6 +111,9 @@
   <section id="{{ lane.key }}" tabindex="-1" aria-label="{{ lane.name }}" data-lane="{{ lane.key }}">
     <header>
       <h2>{{ lane.name }} <span>{{ lane.count }}</span></h2>
+      {% if lane.key == "unread" %}
+      <button type="button" data-only-new aria-pressed="false" title="Show only new articles" hidden></button>
+      {% endif %}
       {% if lane.key == "rated" %}
       <nav class="rating-filters" aria-label="Filter rated articles">
         <a class="button" href="{{ view.saved_url() }}#rated" title="Saved only" aria-label="Saved only"
