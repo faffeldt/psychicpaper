@@ -2,6 +2,8 @@
 name = "psychicpaper"
 version = "0.2.0"
 edition = "2024"
+license = "MIT"
+repository = "https://github.com/faffeldt/psychicpaper"
 
 [dependencies]
 anyhow = "1.0.105"
