@@ -66,11 +66,10 @@ Ranking and the agent stay off until you [switch on the AI](#switch-on-the-ai).
 
 ## Host it
 
-The image runs on amd64 and arm64.
-Copy [compose.yaml](compose.yaml) to the server and start it:
+There is no public image, so build your own. Clone the repository on the server and start it:
 
 ```sh
-docker compose up -d
+docker compose up -d --build
 ```
 
 It only listens on the server itself. In a tailnet, this gives it an address with HTTPS:
@@ -81,7 +80,7 @@ tailscale serve --bg 8080
 
 Open that address, go to "Agent" and sign in to ChatGPT. To run it without AI, remove the two models.
 
-- **Update:** `docker compose pull && docker compose up -d`
+- **Update:** `git pull && docker compose up -d --build`
 - **Back up:** everything is in `/data`. The database contains your ChatGPT login, so keep backups private.
   Stop the container before you copy the file.
 - **Own user or folder:** any user ID works, as long as it can write to `/data`.
@@ -146,7 +145,7 @@ cargo fmt --check
 ```
 
 Release: raise the version in `Cargo.toml`, merge it, then push a matching tag such as `v0.1.0`.
-GitHub tests it and publishes the image.
+GitHub tests it and publishes the image, which is private.
 
 ## Documents
 
