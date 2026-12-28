@@ -1,33 +1,72 @@
+<div align="center">
+
 <img src="assets/favicon.svg" width="96" height="96" alt="">
 
 # psychicpaper
 
-A self-hosted daily news page that learns what I want to read and links to the original articles.
+**A self-hosted news page that learns what you want to read.**
+
+It collects your RSS and Atom feeds, lets AI sort them by your taste, and links to the original articles.
+One container, one SQLite file, works without AI too.
+
+[![Release](https://img.shields.io/github/v/release/faffeldt/psychicpaper?color=a855f7)](https://github.com/faffeldt/psychicpaper/releases)
+[![License: MIT](https://img.shields.io/badge/license-MIT-f472b6)](LICENSE)
+
+[Try it](#try-it) · [Host it](#host-it) · [Switch on the AI](#switch-on-the-ai) · [Settings](#settings)
+
+<a href="docs/demo.mp4"><img src="docs/demo.gif" width="960"
+  alt="Demo: rating and dragging articles on the board, then telling the agent what to rank higher"></a>
+
+<sub>Made-up articles, really ranked by AI. Waiting times are cut. Click for the sharper video.</sub>
+
+</div>
+
+> [!WARNING]
+> **Heavily vibecoded, for my personal use.**
+> AI agents wrote most of this. Use it at your own risk.
+> Do not expect maintenance, support, or answers to issues and pull requests.
+> If you like it, fork it and make it yours.
+>
+> The page has **no login**. Keep it on a private network, never on the public internet.
+
+## What it does
+
+- **Ranks:** AI scores each article by your rules and ratings, and says why.
+  Low ones are collapsed, never hidden.
+- **Groups:** the same story from several sources becomes one card.
+- **Listens:** tell the agent "less about cloud regions" or "add simonwillison.net".
+  Changes to rules, ratings and sources can be undone.
+- **Stays finishable:** one board with Unread, To rate and Rated. Mark, save, comment, or undo.
+- **Fits your hands:** drag and drop, keyboard, phone, light and dark theme.
+- **Links, not content:** a click opens the original article.
 
 In Doctor Who, [psychic paper](https://en.wikipedia.org/wiki/Psychic_paper) is a blank card
 that shows people what the Doctor wants them to see.
-This one shows me the news I want to see.
+This one shows you the news you want to see.
 
-**Status:** collecting, reading, saving and rating work without AI.
-With an AI model, it also ranks and tags the articles, groups the ones about the same story,
-and has an agent to talk to.
+## Try it
 
-## Run it
+You need a current [Rust](https://rustup.rs) and a C compiler:
 
-`cargo run --release`, then open <http://localhost:8080>.
-For a server, see [Host it](#host-it).
+```sh
+git clone https://github.com/faffeldt/psychicpaper.git
+cd psychicpaper
+cargo run --release
+```
 
-There is no login, so keep it on a private network.
+Open <http://localhost:8080>. It starts with six tech feeds, change them under "Sources".
+Ranking and the agent stay off until you [switch on the AI](#switch-on-the-ai).
+
+| Key | Action on the board |
+|---|---|
+| `↑` `↓` or `k` `j` | Previous or next article |
+| `←` `→` or `h` `l` | Previous or next column |
+| `Enter` | Open the article |
+| `1` `2` `3` | Interested, right topic but weak article, not interested |
 
 ## Host it
 
-The image runs on amd64 and arm64. It is private, so the server has to log in once,
-with a [classic GitHub token](https://github.com/settings/tokens/new?scopes=read:packages) that can only read packages:
-
-```sh
-docker login ghcr.io -u faffeldt
-```
-
+The image runs on amd64 and arm64.
 Copy [compose.yaml](compose.yaml) to the server and start it:
 
 ```sh
@@ -111,6 +150,10 @@ GitHub tests it and publishes the image.
 
 ## Documents
 
-- [VISION.md](VISION.md): what we are building and why
+- [VISION.md](VISION.md): what this is for, and what it will not do
 - [.plans/plan.md](.plans/plan.md): implementation phases, status and open decisions
 - [.plans/pitfalls.md](.plans/pitfalls.md): learnings from ten similar projects
+
+## License
+
+[MIT](LICENSE)
