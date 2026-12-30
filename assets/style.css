@@ -771,13 +771,6 @@ input[aria-invalid] {
   color: var(--muted);
 }
 
-.sort .button {
-  width: auto;
-  padding: 0 0.625rem;
-  font-size: 0.875rem;
-  font-weight: 600;
-}
-
 .rating-filters .button:hover, .sort .button:hover {
   color: var(--accent);
   background: var(--paper);
@@ -796,7 +789,7 @@ input[aria-invalid] {
   margin-right: 0.375rem;
 }
 
-.rating-filters svg {
+.rating-filters svg, .sort svg {
   width: 1.125rem;
   height: 1.125rem;
 }
@@ -891,12 +884,8 @@ input[aria-invalid] {
     display: none;
   }
 
-  .rating-filters .button {
+  .rating-filters .button, .sort .button {
     width: 2.75rem;
-    min-height: 2.75rem;
-  }
-
-  .sort .button {
     min-height: 2.75rem;
   }
 
