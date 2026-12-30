@@ -178,7 +178,10 @@
     {% for section in lane.sections %}
     {% if section.collapsed %}
     <details class="section" data-section="{{ section.name }}">
-      <summary>{{ section.name }} ({{ section.articles.len() }}{% if loop.last && lane.more.is_some() %}+{% endif %})</summary>
+      <summary>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg>
+        {{ section.name }} ({{ section.articles.len() }}{% if loop.last && lane.more.is_some() %}+{% endif %})
+      </summary>
     {% else %}
     <h3 class="group"{% if let Some(rating) = section.rating %} data-group="{{ rating.key() }}"{% endif %}>
       {{ section.name }}
