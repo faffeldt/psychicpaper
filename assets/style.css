@@ -970,6 +970,21 @@ input[aria-invalid] {
   font-weight: 600;
 }
 
+.section summary svg {
+  width: 1rem;
+  height: 1rem;
+  margin-right: 0.375rem;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.section[open] summary svg {
+  rotate: 90deg;
+}
+
 /* "::after" already counts the new articles. */
 .group::before, .section summary::before {
   content: "";
