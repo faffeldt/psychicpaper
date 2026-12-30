@@ -21,9 +21,9 @@ use url::Url;
 
 use crate::{
     agent::{self, Agent},
-    db::{self, Article, Candidate, ChatEntry, ChatKind, Db, Feedback, List, Rating, Source},
+    db::{self, Article, Candidate, ChatEntry, ChatKind, Db, Feedback, List, Rating, Source, Verdict},
     login::{CALLBACK_PATH, Login},
-    rank::{RANKED_AGE, Ranking},
+    rank::Ranking,
 };
 
 const PAGE_SIZE: u32 = 200;
@@ -253,12 +253,12 @@ impl Queue {
         };
         let is_running = run.is_some();
         let batch = run.map(|run| run.batch).unwrap_or_default();
-        let (active, waiting) = db::unranked(tx, now - RANKED_AGE, &[], u32::MAX)?
+        let (active, waiting) = db::unranked(tx, now, &[], u32::MAX)?
             .into_iter()
             .partition(|article| batch.contains(&article.id));
         Ok(Self {
             is_running,
-            can_cancel: db::can_cancel_ranking(tx, now - RANKED_AGE)?,
+            can_cancel: db::can_cancel_ranking(tx, now)?,
             done,
             active,
             waiting,
@@ -274,6 +274,7 @@ struct Lane {
     key: &'static str,
     name: &'static str,
     sections: Vec<Section>,
+    /// Without the retired articles.
     count: usize,
     more: Option<More>,
 }
@@ -325,12 +326,12 @@ async fn board(State(app): State<App>, Query(view): Query<View>) -> Result<Html<
             ]
             .into_iter()
             .map(|(list, key, name)| {
-                let articles = db::articles(tx, list, view.source, limit.saturating_add(1))?;
+                let articles = db::articles(tx, list, view.source, limit.saturating_add(1), queued_at)?;
                 Ok((list, key, name, articles))
             })
             .collect::<rusqlite::Result<Vec<_>>>()?;
             Ok((
-                db::sources(tx)?,
+                db::sources(tx, queued_at)?,
                 lists,
                 db::newest_article(tx)?,
                 queue_ranking
@@ -347,13 +348,20 @@ async fn board(State(app): State<App>, Query(view): Query<View>) -> Result<Html<
             limit: limit.saturating_add(PAGE_SIZE),
             last_id: last.id,
         });
-        let sections = match list {
+        let (retired, articles): (Vec<_>, Vec<_>) = match list {
+            List::Unread => articles.into_iter().partition(|article| article.retired),
+            _ => (vec![], articles),
+        };
+        let mut sections = match list {
             List::Unread if ranking.is_some() => by_score(by_story(articles), &now)?,
             List::Unread => by_day(by_story(articles), &now)?,
             List::Rated { .. } => by_rating(articles, &now)?,
             _ => by_day(articles.into_iter().map(|article| (article, vec![])).collect(), &now)?,
         };
         let count = sections.iter().map(|section| section.articles.len()).sum();
+        if !retired.is_empty() {
+            sections.push(retired_section(by_story(retired), ranking.is_some(), &now)?);
+        }
         lanes.push(Lane {
             key,
             name,
@@ -513,7 +521,7 @@ fn by_score(mut stories: Vec<Story>, now: &ZonedDateTime) -> Result<Vec<Section>
             _ if article.story_read => (&mut low, Some("You already read about this.".into())),
             None => (&mut unranked, None),
             Some(verdict) => {
-                let reason = format!("{} · {}", verdict.score, verdict.reason);
+                let reason = explain(verdict);
                 match verdict.score {
                     TOP_SCORE.. => (&mut top, Some(reason)),
                     LOW_SCORE.. => (&mut middle, Some(reason)),
@@ -532,6 +540,30 @@ fn by_score(mut stories: Vec<Story>, now: &ZonedDateTime) -> Result<Vec<Section>
     let mut sections = vec![top, unranked, middle, low];
     sections.retain(|section| !section.articles.is_empty());
     Ok(sections)
+}
+
+fn retired_section(mut stories: Vec<Story>, is_ranked: bool, now: &ZonedDateTime) -> Result<Section> {
+    if is_ranked {
+        stories.sort_by_key(|(article, _)| Reverse(score(article)));
+    }
+    let articles = stories.into_iter().map(|(article, same_story)| {
+        Ok(ListedArticle {
+            published: moment(article.published_at, now)?,
+            reason: article.verdict.as_ref().filter(|_| is_ranked).map(explain),
+            article,
+            same_story,
+        })
+    });
+    Ok(Section {
+        name: "Retired".into(),
+        collapsed: true,
+        rating: None,
+        articles: articles.collect::<Result<_>>()?,
+    })
+}
+
+fn explain(verdict: &Verdict) -> String {
+    format!("{} · {}", verdict.score, verdict.reason)
 }
 
 fn local(seconds: i64, now: &ZonedDateTime) -> Result<ZonedDateTime> {
@@ -638,9 +670,10 @@ struct AgentPage {
 async fn chat(State(app): State<App>) -> Result<Html<String>, Failure> {
     // Asked first, so that an answer which arrives in between is never reported as missing.
     let is_busy = app.agent.as_ref().is_some_and(Agent::is_busy);
+    let now = Timestamp::now().as_second();
     let (sources, mut chat) = app
         .db
-        .call(|tx| Ok((db::sources(tx)?, db::chat(tx, CHAT_SIZE)?)))
+        .call(move |tx| Ok((db::sources(tx, now)?, db::chat(tx, CHAT_SIZE)?)))
         .await?;
     let last = chat.last().map(|entry| entry.kind);
     chat.retain(|entry| entry.kind != ChatKind::Tool || entry.change.is_some());
@@ -708,7 +741,8 @@ async fn login_page(app: &App, error: Option<String>) -> Result<Response, Failur
     let Some(login) = &app.login else {
         return Ok(not_found().await.into_response());
     };
-    let sources = app.db.call(db::sources).await?;
+    let now = Timestamp::now().as_second();
+    let sources = app.db.call(move |tx| db::sources(tx, now)).await?;
     let page = LoginPage {
         path: "/login",
         failing: failing(&sources),
@@ -778,9 +812,10 @@ async fn save_rules(State(app): State<App>, Form(form): Form<RulesForm>) -> Resu
 }
 
 async fn rules_page(app: &App, saved: bool) -> Result<Html<String>, Failure> {
+    let now = Timestamp::now().as_second();
     let (sources, rules, rated) = app
         .db
-        .call(|tx| Ok((db::sources(tx)?, db::rules(tx)?, db::rated_count(tx)?)))
+        .call(move |tx| Ok((db::sources(tx, now)?, db::rules(tx)?, db::rated_count(tx)?)))
         .await?;
     let page = RulesPage {
         path: "/rules",
@@ -830,8 +865,9 @@ async fn sources(State(app): State<App>) -> Result<Html<String>, Failure> {
 }
 
 async fn sources_page(app: &App, form: SourceForm, error: Option<FormError>) -> Result<Html<String>, Failure> {
-    let sources = app.db.call(db::sources).await?;
     let now = app.now();
+    let seconds = now.timestamp().as_second();
+    let sources = app.db.call(move |tx| db::sources(tx, seconds)).await?;
     let page = SourcesPage {
         path: "/sources",
         failing: failing(&sources),
@@ -965,8 +1001,17 @@ mod tests {
                 published_at: 1_000_000,
             })
             .collect();
+        let now = Timestamp::now().as_second();
         app.db
-            .call(move |tx| db::record_success(tx, source, &articles, 2_000_000, 3_000_000))
+            .call(move |tx| db::record_success(tx, source, &articles, now, now))
+            .await
+            .unwrap();
+    }
+
+    async fn collected_days_ago(app: &App, article: i64, days: i64) {
+        let at = Timestamp::now().as_second() - days * 24 * 60 * 60;
+        app.db
+            .call(move |tx| tx.execute("UPDATE articles SET collected_at = ?2 WHERE id = ?1", [article, at]))
             .await
             .unwrap();
     }
@@ -1025,6 +1070,7 @@ mod tests {
             listed_at,
             story_id: 1,
             story_read: false,
+            retired: false,
             verdict: None,
         };
         let listed = [
@@ -1238,6 +1284,43 @@ mod tests {
                 "T1.",
             ],
         );
+    }
+
+    #[tokio::test]
+    async fn unread_articles_retire_after_a_week_unless_their_story_goes_on() {
+        let mut app = app();
+        collect(&app, GOLEM, &["Fresh", "Expired", "Saved", "Continued"]).await;
+        collect(&app, HACKER_NEWS, &["Continued"]).await;
+        for article in 2..=4 {
+            collected_days_ago(&app, article, 8).await;
+        }
+        collected_days_ago(&app, 1, 6).await;
+        change(&app, r#"{"ids": [3], "saved": true}"#, &[]).await;
+
+        for ranking in [None, Some(Ranking::default())] {
+            app.ranking = ranking;
+            let board = page(&app, "/").await;
+            let (current, retired) = lane(&board, "unread").split_once("Retired (1)").unwrap();
+            assert!(
+                ["Fresh", "Saved", "Continued"]
+                    .iter()
+                    .all(|title| current.contains(title))
+            );
+            assert!(retired.contains("Expired") && !current.contains("Expired"));
+            assert!(current.contains("<h2>Unread <span>3</span></h2>"));
+            assert!(board.contains("<span data-unread>4</span>"));
+        }
+        assert!(
+            page(&app, "/").await.contains(r#"data-left="4""#),
+            "retired ones are not ranked"
+        );
+
+        change(&app, r#"{"ids": [1, 3, 4, 5], "read": true}"#, &[]).await;
+        let board = page(&app, "/").await;
+        assert_order(lane(&board, "unread"), &["You are all caught up.", "Retired (1)"]);
+
+        change(&app, r#"{"ids": [2], "saved": true}"#, &[]).await;
+        assert!(!page(&app, "/").await.contains("Retired"));
     }
 
     #[tokio::test]
@@ -1536,7 +1619,7 @@ mod tests {
                 "{form}"
             );
         }
-        assert_eq!(app.db.call(db::sources).await.unwrap().len(), 6);
+        assert_eq!(app.db.call(|tx| db::sources(tx, 0)).await.unwrap().len(), 6);
     }
 
     #[tokio::test]

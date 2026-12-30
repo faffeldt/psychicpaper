@@ -23,8 +23,6 @@ const FIRST_PAUSE: Duration = Duration::from_secs(60);
 const MAX_PAUSE: Duration = Duration::from_secs(60 * 60);
 const BATCH_SIZE: u32 = 40;
 const DAY: i64 = 24 * 60 * 60;
-/// Older unread articles keep the verdict they have.
-pub const RANKED_AGE: i64 = 14 * DAY;
 const STORY_AGE: i64 = 4 * DAY;
 const MAX_RECENT: u32 = 150;
 const MAX_FEEDBACK: u32 = 200;
@@ -169,7 +167,7 @@ impl Ranker {
             let (profile, batch, recent) = self
                 .db
                 .call(move |tx| {
-                    let batch = db::unranked(tx, now - RANKED_AGE, &skipped, BATCH_SIZE)?;
+                    let batch = db::unranked(tx, now, &skipped, BATCH_SIZE)?;
                     let ids: Vec<_> = batch.iter().map(|article| article.id).collect();
                     let recent = db::recent(tx, now - STORY_AGE, &ids, MAX_RECENT)?;
                     Ok((db::profile(tx, MAX_FEEDBACK, MAX_HISTORY)?, batch, recent))
@@ -339,7 +337,7 @@ mod tests {
         let list = List::Unread;
         let mut articles = ranker
             .db
-            .call(move |tx| db::articles(tx, list, None, 100))
+            .call(move |tx| db::articles(tx, list, None, 100, NOW))
             .await
             .unwrap();
         articles.sort_by_key(|article| article.id);

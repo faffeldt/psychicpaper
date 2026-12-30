@@ -15,7 +15,7 @@ use crate::{
     ai::{Ai, Call},
     collect,
     db::{self, ChatEntry, ChatKind, Db, Feedback, Order, Rating},
-    rank::{RANKED_AGE, Ranking},
+    rank::Ranking,
 };
 
 /// The AI can look something up, act on it and explain the result, but it cannot go on forever.
@@ -27,11 +27,13 @@ const INSTRUCTIONS: &str = "\
 You are the agent of psychicpaper, a personal news page for one reader. The reader talks to you.
 Articles are collected from the sources below. Another AI scores every article from 0 to 100, based on the
 rules, the reader's feedback and what they opened. Scores below 40 are collapsed, 75 and more are top picks.
+Unread articles retire 7 days after they were collected: they move to a collapsed section and are not scored again,
+unless the reader saves them.
 
 What you can do:
 - Direction, such as \"less of this\" or \"more about that\": change the rules with set_rules.
   Send the complete new text. Keep everything the reader did not ask to change word for word, and keep it short.
-  Every unread article is then scored again, which takes a few minutes.
+  Every unread article that is not retired is then scored again, which takes a few minutes.
 - An opinion on one certain article: find it with search_articles, then use rate_article.
   A rating only counts for articles that are scored after it.
 - Score all unread articles again with rank_again, but only when the reader asks for it.
@@ -203,7 +205,8 @@ fn was_seen(host: &str, chat: &[ChatEntry]) -> bool {
 
 /// The rules and sources, as JSON. An address can contain a secret, so the AI only gets the host.
 fn context(tx: &Transaction) -> rusqlite::Result<Value> {
-    let sources: Vec<_> = db::sources(tx)?
+    let now = Timestamp::now();
+    let sources: Vec<_> = db::sources(tx, now.as_second())?
         .into_iter()
         .map(|source| {
             json!({
@@ -216,7 +219,7 @@ fn context(tx: &Transaction) -> rusqlite::Result<Value> {
         })
         .collect();
     Ok(json!({
-        "now": Timestamp::now(),
+        "now": now,
         "rules": db::rules(tx)?,
         "sources": sources,
         "rated_articles": db::rated_count(tx)?,
@@ -402,7 +405,7 @@ impl Tool {
             }
             Self::RankAgain {} => {
                 db::rank_again(tx)?;
-                let count = db::unranked_count(tx, now - RANKED_AGE)?;
+                let count = db::unranked_count(tx, now)?;
                 Outcome::only(format!("Started, {count} articles are waiting to be scored."))
             }
             Self::AddSource { name, url } => {
@@ -410,14 +413,14 @@ impl Tool {
                 if name.is_empty() {
                     return Ok(Outcome::only("Error: the name is empty."));
                 }
-                if let Some(known) = db::sources(tx)?.into_iter().find(|source| source.url == url) {
+                if let Some(known) = db::sources(tx, now)?.into_iter().find(|source| source.url == url) {
                     return Ok(Outcome::only(format!("It is already a source, with ID {}.", known.id)));
                 }
                 let id = db::add_source(tx, name, &url)?;
                 Outcome::changed(format!("Added the source {name}"), Undo::AddedSource { id })
             }
             Self::RemoveSource { id } => {
-                let Some(source) = db::sources(tx)?.into_iter().find(|source| source.id == id) else {
+                let Some(source) = db::sources(tx, now)?.into_iter().find(|source| source.id == id) else {
                     return Ok(Outcome::only("Error: there is no source with this ID."));
                 };
                 db::remove_source(tx, id, now)?;
@@ -655,7 +658,7 @@ mod tests {
     }
 
     async fn names(agent: &Agent) -> Vec<String> {
-        let sources = agent.db.call(db::sources).await.unwrap();
+        let sources = agent.db.call(|tx| db::sources(tx, 0)).await.unwrap();
         sources.into_iter().map(|source| source.name).collect()
     }
 
@@ -692,7 +695,7 @@ mod tests {
         assert_eq!(
             agent
                 .db
-                .call(move |tx| db::articles(tx, list, Some(GOLEM), 10))
+                .call(move |tx| db::articles(tx, list, Some(GOLEM), 10, 0))
                 .await
                 .unwrap()
                 .len(),

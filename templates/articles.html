@@ -143,10 +143,31 @@
     </div>
     {% endif %}
     <div class="cards">
+    {% if lane.count == 0 %}
+    <div class="empty">
+      {% match lane.key %}
+      {% when "unread" %}
+      {% if sources.is_empty() %}
+      <a href="/sources">Add your first source</a>
+      {% else if view.source.is_some() %}
+      Nothing unread from this source. <a href="{{ view.source_url(None) }}">Show all sources</a>
+      {% else %}
+      You are all caught up.
+      {% endif %}
+      {% when "to-rate" %}Articles you read appear here until you rate them.
+      {% else %}
+      {% if view.saved || view.unrated || view.rating.is_some() %}
+      No articles match these filters.
+      {% else %}
+      Save an article or rate it with the icons or keys 1, 2 and 3.
+      {% endif %}
+      {% endmatch %}
+    </div>
+    {% endif %}
     {% for section in lane.sections %}
     {% if section.collapsed %}
-    <details class="section">
-      <summary>{{ section.name }} ({{ section.articles.len() }})</summary>
+    <details class="section" data-section="{{ section.name }}">
+      <summary>{{ section.name }} ({{ section.articles.len() }}{% if loop.last && lane.more.is_some() %}+{% endif %})</summary>
     {% else %}
     <h3 class="group"{% if let Some(rating) = section.rating %} data-group="{{ rating.key() }}"{% endif %}>
       {{ section.name }}
@@ -234,26 +255,6 @@
     </article>
     {% endfor %}
     {% if section.collapsed %}</details>{% endif %}
-    {% else %}
-    <div class="empty">
-      {% match lane.key %}
-      {% when "unread" %}
-      {% if sources.is_empty() %}
-      <a href="/sources">Add your first source</a>
-      {% else if view.source.is_some() %}
-      Nothing unread from this source. <a href="{{ view.source_url(None) }}">Show all sources</a>
-      {% else %}
-      You are all caught up.
-      {% endif %}
-      {% when "to-rate" %}Articles you read appear here until you rate them.
-      {% else %}
-      {% if view.saved || view.unrated || view.rating.is_some() %}
-      No articles match these filters.
-      {% else %}
-      Save an article or rate it with the icons or keys 1, 2 and 3.
-      {% endif %}
-      {% endmatch %}
-    </div>
     {% endfor %}
     {% if lane.key == "unread" && has_unread %}
     <button type="button" data-mark-all aria-label="Mark all shown as read" title="Mark all shown as read">
