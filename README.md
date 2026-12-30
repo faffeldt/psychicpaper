@@ -145,9 +145,8 @@ cargo clippy --all-targets
 cargo fmt --check
 ```
 
-Release: every push to `main` that changes the image publishes a new version, Git tags hold the version number.
-A `feat:` commit raises the minor version, everything else the patch version.
-A breaking change (`feat!:`) raises the major version, but only the minor version before 1.0.
+Release: every push to `main` that changes the image publishes a new version.
+The version is the UTC time of the release, such as `202612301137`.
 GitHub tests it and publishes the image, which is private.
 
 ## Documents

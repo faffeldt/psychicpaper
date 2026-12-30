@@ -79,7 +79,7 @@ impl Login {
         Ok(Self(Arc::new(Inner {
             db,
             client: Client::builder()
-                .user_agent(concat!("psychicpaper/", env!("CARGO_PKG_VERSION")))
+                .user_agent("psychicpaper")
                 .timeout(Duration::from_secs(30))
                 .build()
                 .context("cannot create the HTTP client")?,

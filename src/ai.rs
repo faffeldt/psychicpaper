@@ -46,7 +46,7 @@ impl Ai {
     pub fn new(config: &AiConfig, login: Login) -> Result<Self> {
         Ok(Self {
             client: Client::builder()
-                .user_agent(concat!("psychicpaper/", env!("CARGO_PKG_VERSION")))
+                .user_agent("psychicpaper")
                 .connect_timeout(Duration::from_secs(10))
                 .timeout(ANSWER_LIMIT)
                 .build()

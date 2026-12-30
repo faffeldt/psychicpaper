@@ -6,7 +6,7 @@ on:
     # Everything that ends up in the image, see .dockerignore.
     paths: [Dockerfile, .dockerignore, "Cargo.*", "src/**", "templates/**", "assets/**"]
 
-# One release at a time, because each version builds on the tag of the one before.
+# One release at a time, so "latest" never moves back to an older one.
 concurrency: release
 
 env:
@@ -16,34 +16,12 @@ jobs:
   version:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    permissions:
-      contents: read
+    permissions: {}
     outputs:
-      version: ${{ steps.next.outputs.version }}
+      version: ${{ steps.now.outputs.version }}
     steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-      - name: Derive the next version from the commits since the last tag
-        id: next
-        run: |
-          last=$(git for-each-ref --count=1 --sort=-v:refname --format='%(refname:short)' 'refs/tags/v*')
-          if ! git merge-base --is-ancestor "$last" HEAD || [ -z "$(git rev-list "$last..HEAD")" ]; then
-            echo "::error::$last already contains this commit or is newer"
-            exit 1
-          fi
-          IFS=. read -r major minor patch <<< "${last#v}"
-          subjects=$(git log --format=%s "$last..HEAD")
-          breaking=$(git log --format=%B "$last..HEAD" | grep -E '^([a-z]+(\(.+\))?!|BREAKING CHANGE):' || true)
-          if [ -n "$breaking" ] && [ "$major" -gt 0 ]; then
-            version="$((major + 1)).0.0"
-          elif [ -n "$breaking" ] || grep -qE '^feat(\(.+\))?:' <<< "$subjects"; then
-            version="$major.$((minor + 1)).0"
-          else
-            version="$major.$minor.$((patch + 1))"
-          fi
-          echo "$last -> $version"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - id: now
+        run: echo "version=$(date -u +%Y%m%d%H%M)" >> "$GITHUB_OUTPUT"
 
   test:
     runs-on: ubuntu-24.04
@@ -72,7 +50,7 @@ jobs:
       packages: write
     steps:
       - uses: actions/checkout@v7
-      - run: docker build --build-arg VERSION -t "$IMAGE:$VERSION-${{ matrix.arch }}" .
+      - run: docker build -t "$IMAGE:$VERSION-${{ matrix.arch }}" .
       - name: The image starts and gets healthy
         run: |
           docker run -d --name app --read-only --cap-drop all -v data:/data \
@@ -107,7 +85,8 @@ jobs:
           docker buildx imagetools create -t "$image" -t "$IMAGE:latest" "$image-amd64" "$image-arm64"
       - name: Tag the commit and publish the release
         run: |
-          gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --generate-notes \
-            --notes "\`docker pull $IMAGE:$VERSION\`"
+          previous=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
+          gh release create "$VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest \
+            --generate-notes --notes-start-tag "$previous" --notes "\`docker pull $IMAGE:$VERSION\`"
         env:
           GH_TOKEN: ${{ github.token }}
