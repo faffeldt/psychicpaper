@@ -114,7 +114,7 @@ The container image does not include pi.
 - **Ranking** scores unread articles until they retire, based on your rules, your ratings, and what you opened or saved.
   New ratings count for articles ranked after them. "Rank again" on the daily page, or asking the agent,
   applies them to all unread ones. Cancel keeps the old score of those that are not done yet.
-  Unread can be sorted by rank or by age. Low ones are collapsed, never hidden. About one in ten of them is shown anyway, to check the ranking.
+  Unread can be sorted by rank or age, in both directions. Low ones are collapsed, never hidden. About one in ten of them is shown anyway, to check the ranking.
   Each article also gets up to three topic tags from a fixed list.
 - **The agent** changes rules, ratings and sources, starts a new ranking when you ask for it, and explains scores.
   Every change of these is listed in the chat and can be undone.

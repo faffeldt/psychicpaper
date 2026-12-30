@@ -144,13 +144,38 @@ impl IntoResponse for Failure {
     }
 }
 
-/// The order of the unread articles while ranking is on. Without ranking, the newest always come first.
+/// The order of the unread articles.
 #[derive(Clone, Copy, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Sort {
     #[default]
-    Rank,
-    Age,
+    Best,
+    Worst,
+    Newest,
+    Oldest,
+}
+
+impl Sort {
+    const BY_RANK: [Self; 2] = [Self::Best, Self::Worst];
+    const BY_AGE: [Self; 2] = [Self::Newest, Self::Oldest];
+
+    fn key(self) -> &'static str {
+        match self {
+            Self::Best => "best",
+            Self::Worst => "worst",
+            Self::Newest => "newest",
+            Self::Oldest => "oldest",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Best => "Best first",
+            Self::Worst => "Worst first",
+            Self::Newest => "Newest first",
+            Self::Oldest => "Oldest first",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -181,8 +206,8 @@ impl View {
         } else if let Some(rating) = self.rating {
             query.append_pair("rating", rating.key());
         }
-        if self.sort == Sort::Age {
-            query.append_pair("sort", "age");
+        if self.sort != Sort::default() {
+            query.append_pair("sort", self.sort.key());
         }
         if self.limit != PAGE_SIZE {
             query.append_pair("limit", &self.limit.to_string());
@@ -239,6 +264,8 @@ fn page_size() -> u32 {
 struct ArticlesPage {
     path: &'static str,
     view: View,
+    sort: Sort,
+    sorts: Vec<Sort>,
     sources: Vec<Source>,
     failing: usize,
     unread: u32,
@@ -335,11 +362,24 @@ async fn board(State(app): State<App>, Query(view): Query<View>) -> Result<Html<
         rating: view.rating,
         unrated: view.unrated,
     };
+    let is_ranked = ranking.is_some();
+    let mut sorts = Sort::BY_AGE.to_vec();
+    if is_ranked {
+        sorts.splice(0..0, Sort::BY_RANK);
+    }
+    let sort = if sorts.contains(&view.sort) {
+        view.sort
+    } else {
+        Sort::Newest
+    };
+    let unread = List::Unread {
+        oldest_first: sort == Sort::Oldest,
+    };
     let (sources, lists, newest, queue) = app
         .db
         .call(move |tx| {
             let lists = [
-                (List::Unread, "unread", "Unread"),
+                (unread, "unread", "Unread"),
                 (List::ToRate, "to-rate", "To rate"),
                 (rated, "rated", "Rated"),
             ]
@@ -359,7 +399,6 @@ async fn board(State(app): State<App>, Query(view): Query<View>) -> Result<Html<
             ))
         })
         .await?;
-    let sort = ranking.as_ref().map(|_| view.sort);
     let mut lanes = Vec::new();
     for (list, key, name, mut articles) in lists {
         let has_more = articles.len() > limit as usize;
@@ -370,17 +409,18 @@ async fn board(State(app): State<App>, Query(view): Query<View>) -> Result<Html<
         });
         let mut retired = vec![];
         let mut sections = match list {
-            List::Unread => {
+            List::Unread { .. } => {
                 let mut stories = by_story(articles);
                 match sort {
-                    Some(Sort::Rank) => stories.sort_by_key(|(article, _)| Reverse(score(article))),
-                    Some(Sort::Age) => stories.sort_by_key(|(article, _)| Reverse(article.published_at)),
-                    None => {}
+                    Sort::Best => stories.sort_by_key(|(article, _)| Reverse(score(article))),
+                    Sort::Worst => stories.sort_by_key(|(article, _)| score(article)),
+                    Sort::Newest => stories.sort_by_key(|(article, _)| Reverse(article.published_at)),
+                    Sort::Oldest => stories.sort_by_key(|(article, _)| article.published_at),
                 }
                 let mut unread = Vec::new();
                 for (article, same_story) in stories {
                     let mut item = listed(article, same_story, &now)?;
-                    item.reason = sort.and_then(|_| reason(&item.article));
+                    item.reason = reason(&item.article).filter(|_| is_ranked);
                     let part = if item.article.retired {
                         &mut retired
                     } else {
@@ -389,9 +429,10 @@ async fn board(State(app): State<App>, Query(view): Query<View>) -> Result<Html<
                     part.push(item);
                 }
                 match sort {
-                    Some(Sort::Rank) => by_score(unread),
-                    Some(Sort::Age) => by_age(unread, &now)?,
-                    None => by_day(unread, &now)?,
+                    Sort::Best => by_score(unread),
+                    Sort::Worst => by_score(unread).into_iter().rev().collect(),
+                    _ if is_ranked => by_age(unread, &now)?,
+                    _ => by_day(unread, &now)?,
                 }
             }
             List::Rated { .. } => by_rating(articles, &now)?,
@@ -420,6 +461,8 @@ async fn board(State(app): State<App>, Query(view): Query<View>) -> Result<Html<
     let page = ArticlesPage {
         path: "/",
         view,
+        sort,
+        sorts,
         failing: failing(&sources),
         due: sources
             .iter()
@@ -1371,7 +1414,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ranked_articles_can_be_sorted_by_age() {
+    async fn unread_articles_can_be_sorted_by_rank_and_age_in_both_directions() {
         let mut app = app();
         collect(&app, GOLEM, &["T1.", "T2.", "T3.", "T4.", "T5.", "T6."]).await;
         rank(
@@ -1391,17 +1434,21 @@ mod tests {
             .unwrap();
         collected_days_ago(&app, 5, 8).await;
         collected_days_ago(&app, 6, 8).await;
-        assert!(!page(&app, "/").await.contains("sort=age"));
+        let board = page(&app, "/?sort=worst").await;
+        assert!(
+            board.contains("Oldest first") && !board.contains("Worst first"),
+            "no rank without ranking"
+        );
+        assert_order(&board, &["T4.", "T3.", "T2.", "T1.", "Retired", "T6.", "T5."]);
 
         app.ranking = Some(Ranking::default());
         let board = page(&app, "/").await;
-        assert!(board.contains("/?sort=age#unread"));
         assert_order(
             &board,
             &["T1.", "T4.", "T2.", "Less relevant", "T3.", "Retired", "T5.", "T6."],
         );
 
-        let board = page(&app, "/?sort=age&source=4").await;
+        let board = page(&app, "/?sort=newest&source=4").await;
         assert_order(
             &board,
             &[
@@ -1417,6 +1464,20 @@ mod tests {
             ],
         );
         assert!(!board.contains("Top picks"));
+
+        let board = page(&app, "/?sort=worst").await;
+        assert_order(
+            &board,
+            &["Less relevant", "T3.", "T2.", "T4.", "T1.", "Retired", "T6.", "T5."],
+        );
+
+        let board = page(&app, "/?sort=oldest").await;
+        assert_order(
+            &board,
+            &["T1.", "T2.", "T4.", "Less relevant", "T3.", "Retired", "T5.", "T6."],
+        );
+        let first = page(&app, "/?sort=oldest&limit=1").await;
+        assert!(lane(&first, "unread").contains("T1.") && !lane(&first, "unread").contains("T4."));
     }
 
     #[tokio::test]

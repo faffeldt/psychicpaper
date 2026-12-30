@@ -96,6 +96,17 @@
     </details>
   </div>
   {% endif %}
+  <button type="button" class="sort" popovertarget="sort"
+    aria-label="Sort unread articles, now {{ sort.label()|lower }}" title="Sort unread: {{ sort.label()|lower }}">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 20V4m-4 4 4-4 4 4m3-2h8m-8 6h6m-6 6h4"/></svg>
+  </button>
+  <nav id="sort" popover aria-label="Sort unread articles">
+    {% for option in sorts %}
+    <a href="{{ view.sort_url(**option) }}"{% if *option == sort %} aria-current="true"{% endif %}>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#read"/></svg>
+      {{ option.label() }}</a>
+    {% endfor %}
+  </nav>
   {% endif %}
   </div>
 
@@ -113,18 +124,6 @@
       <h2>{{ lane.name }} <span>{{ lane.count }}</span></h2>
       {% if lane.key == "unread" %}
       <button type="button" data-only-new aria-pressed="false" title="Show only new articles" hidden></button>
-      {% if queue.is_some() %}
-      <nav class="sort" aria-label="Sort unread articles">
-        <a class="button" href="{{ view.sort_url(Sort::Rank) }}#unread" title="Best first" aria-label="Best first"
-          {% if view.sort == Sort::Rank %}aria-current="true"{% endif %}>
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 20V4m-4 4 4-4 4 4m3-2h8m-8 6h6m-6 6h4"/></svg>
-        </a>
-        <a class="button" href="{{ view.sort_url(Sort::Age) }}#unread" title="Newest first" aria-label="Newest first"
-          {% if view.sort == Sort::Age %}aria-current="true"{% endif %}>
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 7v5l3 2M21 12a9 9 0 1 0-18 0 9 9 0 0 0 18 0"/></svg>
-        </a>
-      </nav>
-      {% endif %}
       {% endif %}
       {% if lane.key == "rated" %}
       <nav class="rating-filters" aria-label="Filter rated articles">

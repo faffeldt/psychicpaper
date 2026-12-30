@@ -376,6 +376,53 @@ article footer p {
   gap: 0.5rem;
 }
 
+.sort {
+  anchor-name: --sort;
+}
+
+#sort {
+  display: none;
+  position-anchor: --sort;
+  position-area: bottom span-left;
+  position-try-fallbacks: flip-inline;
+  margin: 0.375rem 0;
+  padding: 0.375rem;
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
+  background: var(--paper);
+}
+
+#sort:popover-open {
+  display: grid;
+  gap: 0;
+}
+
+#sort a {
+  display: flex;
+  gap: 0.5rem;
+  padding: 0 0.75rem 0 0.5rem;
+  border-radius: 0.5rem;
+  color: var(--ink);
+  text-decoration: none;
+}
+
+#sort a:hover {
+  background: var(--line);
+}
+
+#sort svg {
+  width: 1.125rem;
+  height: 1.125rem;
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 2;
+  visibility: hidden;
+}
+
+#sort [aria-current] svg {
+  visibility: visible;
+}
+
 .queue[open] {
   flex-basis: 100%;
 }
@@ -759,24 +806,24 @@ input[aria-invalid] {
   min-height: 3.125rem;
 }
 
-.rating-filters, .sort {
+.rating-filters {
   flex-wrap: nowrap;
   gap: 0;
 }
 
-.rating-filters .button, .sort .button {
+.rating-filters .button {
   width: 2.125rem;
   min-height: 2.25rem;
   border-color: transparent;
   color: var(--muted);
 }
 
-.rating-filters .button:hover, .sort .button:hover {
+.rating-filters .button:hover {
   color: var(--accent);
   background: var(--paper);
 }
 
-.rating-filters .button[aria-current], .sort .button[aria-current] {
+.rating-filters .button[aria-current] {
   background: var(--accent);
   color: var(--on-accent);
 }
@@ -789,7 +836,7 @@ input[aria-invalid] {
   margin-right: 0.375rem;
 }
 
-.rating-filters svg, .sort svg {
+.rating-filters svg {
   width: 1.125rem;
   height: 1.125rem;
 }
@@ -884,7 +931,7 @@ input[aria-invalid] {
     display: none;
   }
 
-  .rating-filters .button, .sort .button {
+  .rating-filters .button {
     width: 2.75rem;
     min-height: 2.75rem;
   }
