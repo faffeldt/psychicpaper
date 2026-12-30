@@ -962,10 +962,23 @@ input[aria-invalid] {
 }
 
 .group, .section summary {
+  display: flex;
+  align-items: center;
   margin: 0.375rem 0.375rem 0.625rem;
-  color: var(--muted);
+  color: var(--lane);
   font-size: 0.8125rem;
   font-weight: 600;
+}
+
+/* "::after" already counts the new articles. */
+.group::before, .section summary::before {
+  content: "";
+  order: 1;
+  flex: 1;
+  min-width: 1rem;
+  margin-left: 0.75rem;
+  border-top: 1px solid;
+  opacity: 0.4;
 }
 
 article + .group {
