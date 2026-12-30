@@ -2,12 +2,49 @@ name: release
 
 on:
   push:
-    tags: ["v*"]
+    branches: [main]
+    # Everything that ends up in the image, see .dockerignore.
+    paths: [Dockerfile, .dockerignore, "Cargo.*", "src/**", "templates/**", "assets/**"]
+
+# One release at a time, because each version builds on the tag of the one before.
+concurrency: release
 
 env:
   IMAGE: ghcr.io/${{ github.repository }}
 
 jobs:
+  version:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.next.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Derive the next version from the commits since the last tag
+        id: next
+        run: |
+          last=$(git for-each-ref --count=1 --sort=-v:refname --format='%(refname:short)' 'refs/tags/v*')
+          if ! git merge-base --is-ancestor "$last" HEAD || [ -z "$(git rev-list "$last..HEAD")" ]; then
+            echo "::error::$last already contains this commit or is newer"
+            exit 1
+          fi
+          IFS=. read -r major minor patch <<< "${last#v}"
+          subjects=$(git log --format=%s "$last..HEAD")
+          breaking=$(git log --format=%B "$last..HEAD" | grep -E '^([a-z]+(\(.+\))?!|BREAKING CHANGE):' || true)
+          if [ -n "$breaking" ] && [ "$major" -gt 0 ]; then
+            version="$((major + 1)).0.0"
+          elif [ -n "$breaking" ] || grep -qE '^feat(\(.+\))?:' <<< "$subjects"; then
+            version="$major.$((minor + 1)).0"
+          else
+            version="$major.$minor.$((patch + 1))"
+          fi
+          echo "$last -> $version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
   test:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -15,14 +52,14 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v7
-      - name: The tag matches the version in Cargo.toml
-        run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked
 
   build:
-    needs: test
+    needs: [version, test]
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
     strategy:
       matrix:
         include:
@@ -35,11 +72,11 @@ jobs:
       packages: write
     steps:
       - uses: actions/checkout@v7
-      - run: docker build -t "$IMAGE:${GITHUB_REF_NAME#v}-${{ matrix.arch }}" .
+      - run: docker build --build-arg VERSION -t "$IMAGE:$VERSION-${{ matrix.arch }}" .
       - name: The image starts and gets healthy
         run: |
           docker run -d --name app --read-only --cap-drop all -v data:/data \
-            "$IMAGE:${GITHUB_REF_NAME#v}-${{ matrix.arch }}"
+            "$IMAGE:$VERSION-${{ matrix.arch }}"
           for _ in $(seq 30); do
             docker exec app wget -qO- http://127.0.0.1:8080/health && exit 0
             sleep 1
@@ -49,13 +86,16 @@ jobs:
       - run: echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
         env:
           TOKEN: ${{ github.token }}
-      - run: docker push "$IMAGE:${GITHUB_REF_NAME#v}-${{ matrix.arch }}"
+      - run: docker push "$IMAGE:$VERSION-${{ matrix.arch }}"
 
   publish:
-    needs: build
+    needs: [version, build]
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
+      contents: write
       packages: write
     steps:
       - run: echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
@@ -63,5 +103,11 @@ jobs:
           TOKEN: ${{ github.token }}
       - name: One image for both architectures
         run: |
-          version="$IMAGE:${GITHUB_REF_NAME#v}"
-          docker buildx imagetools create -t "$version" -t "$IMAGE:latest" "$version-amd64" "$version-arm64"
+          image="$IMAGE:$VERSION"
+          docker buildx imagetools create -t "$image" -t "$IMAGE:latest" "$image-amd64" "$image-arm64"
+      - name: Tag the commit and publish the release
+        run: |
+          gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --generate-notes \
+            --notes "\`docker pull $IMAGE:$VERSION\`"
+        env:
+          GH_TOKEN: ${{ github.token }}

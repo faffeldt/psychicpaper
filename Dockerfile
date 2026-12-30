@@ -5,6 +5,8 @@ WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 RUN mkdir src && echo 'fn main() {}' > src/main.rs && cargo build --release --locked
 COPY . .
+ARG VERSION=0.0.0
+RUN sed -i "s/^version = \"0.0.0\"$/version = \"$VERSION\"/" Cargo.toml Cargo.lock
 RUN touch src/main.rs && cargo build --release --locked
 
 FROM alpine:3.24

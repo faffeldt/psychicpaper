@@ -1,6 +1,7 @@
 [package]
 name = "psychicpaper"
-version = "0.4.0"
+# The release workflow sets the real version, see README.md.
+version = "0.0.0"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/faffeldt/psychicpaper"
