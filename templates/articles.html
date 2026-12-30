@@ -113,6 +113,14 @@
       <h2>{{ lane.name }} <span>{{ lane.count }}</span></h2>
       {% if lane.key == "unread" %}
       <button type="button" data-only-new aria-pressed="false" title="Show only new articles" hidden></button>
+      {% if queue.is_some() %}
+      <nav class="sort" aria-label="Sort unread articles">
+        <a class="button" href="{{ view.sort_url(Sort::Rank) }}#unread" title="Best first"
+          {% if view.sort == Sort::Rank %}aria-current="true"{% endif %}>Rank</a>
+        <a class="button" href="{{ view.sort_url(Sort::Age) }}#unread" title="Newest first"
+          {% if view.sort == Sort::Age %}aria-current="true"{% endif %}>Age</a>
+      </nav>
+      {% endif %}
       {% endif %}
       {% if lane.key == "rated" %}
       <nav class="rating-filters" aria-label="Filter rated articles">

@@ -759,24 +759,31 @@ input[aria-invalid] {
   min-height: 3.125rem;
 }
 
-.rating-filters {
+.rating-filters, .sort {
   flex-wrap: nowrap;
   gap: 0;
 }
 
-.rating-filters .button {
+.rating-filters .button, .sort .button {
   width: 2.125rem;
   min-height: 2.25rem;
   border-color: transparent;
   color: var(--muted);
 }
 
-.rating-filters .button:hover {
+.sort .button {
+  width: auto;
+  padding: 0 0.625rem;
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.rating-filters .button:hover, .sort .button:hover {
   color: var(--accent);
   background: var(--paper);
 }
 
-.rating-filters .button[aria-current] {
+.rating-filters .button[aria-current], .sort .button[aria-current] {
   background: var(--accent);
   color: var(--on-accent);
 }
@@ -886,6 +893,10 @@ input[aria-invalid] {
 
   .rating-filters .button {
     width: 2.75rem;
+    min-height: 2.75rem;
+  }
+
+  .sort .button {
     min-height: 2.75rem;
   }
 

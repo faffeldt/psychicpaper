@@ -21,7 +21,7 @@ use url::Url;
 
 use crate::{
     agent::{self, Agent},
-    db::{self, Article, Candidate, ChatEntry, ChatKind, Db, Feedback, List, Rating, Source, Verdict},
+    db::{self, Article, Candidate, ChatEntry, ChatKind, Db, Feedback, List, Rating, Source},
     login::{CALLBACK_PATH, Login},
     rank::Ranking,
 };
@@ -30,6 +30,7 @@ const PAGE_SIZE: u32 = 200;
 const CHAT_SIZE: u32 = 200;
 const TOP_SCORE: u8 = 75;
 const LOW_SCORE: u8 = 40;
+const LESS_RELEVANT: &str = "Less relevant";
 /// One in this many low articles is shown anyway, so that mistakes of the ranking come to light.
 const CHECKED_SHARE: i64 = 10;
 const SECURITY_POLICY: HeaderValue = HeaderValue::from_static(
@@ -143,6 +144,15 @@ impl IntoResponse for Failure {
     }
 }
 
+/// The order of the unread articles while ranking is on. Without ranking, the newest always come first.
+#[derive(Clone, Copy, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Sort {
+    #[default]
+    Rank,
+    Age,
+}
+
 #[derive(Clone, Copy, Deserialize)]
 struct View {
     source: Option<i64>,
@@ -151,6 +161,8 @@ struct View {
     rating: Option<Rating>,
     #[serde(default)]
     unrated: bool,
+    #[serde(default)]
+    sort: Sort,
     #[serde(default = "page_size")]
     limit: u32,
 }
@@ -168,6 +180,9 @@ impl View {
             query.append_pair("unrated", "true");
         } else if let Some(rating) = self.rating {
             query.append_pair("rating", rating.key());
+        }
+        if self.sort == Sort::Age {
+            query.append_pair("sort", "age");
         }
         if self.limit != PAGE_SIZE {
             query.append_pair("limit", &self.limit.to_string());
@@ -187,6 +202,10 @@ impl View {
             ..self
         }
         .url()
+    }
+
+    fn sort_url(self, sort: Sort) -> String {
+        Self { sort, ..self }.url()
     }
 
     fn more_url(self, limit: u32) -> String {
@@ -340,6 +359,7 @@ async fn board(State(app): State<App>, Query(view): Query<View>) -> Result<Html<
             ))
         })
         .await?;
+    let sort = ranking.as_ref().map(|_| view.sort);
     let mut lanes = Vec::new();
     for (list, key, name, mut articles) in lists {
         let has_more = articles.len() > limit as usize;
@@ -348,19 +368,46 @@ async fn board(State(app): State<App>, Query(view): Query<View>) -> Result<Html<
             limit: limit.saturating_add(PAGE_SIZE),
             last_id: last.id,
         });
-        let (retired, articles): (Vec<_>, Vec<_>) = match list {
-            List::Unread => articles.into_iter().partition(|article| article.retired),
-            _ => (vec![], articles),
-        };
+        let mut retired = vec![];
         let mut sections = match list {
-            List::Unread if ranking.is_some() => by_score(by_story(articles), &now)?,
-            List::Unread => by_day(by_story(articles), &now)?,
+            List::Unread => {
+                let mut stories = by_story(articles);
+                match sort {
+                    Some(Sort::Rank) => stories.sort_by_key(|(article, _)| Reverse(score(article))),
+                    Some(Sort::Age) => stories.sort_by_key(|(article, _)| Reverse(article.published_at)),
+                    None => {}
+                }
+                let mut unread = Vec::new();
+                for (article, same_story) in stories {
+                    let mut item = listed(article, same_story, &now)?;
+                    item.reason = sort.and_then(|_| reason(&item.article));
+                    let part = if item.article.retired {
+                        &mut retired
+                    } else {
+                        &mut unread
+                    };
+                    part.push(item);
+                }
+                match sort {
+                    Some(Sort::Rank) => by_score(unread),
+                    Some(Sort::Age) => by_age(unread, &now)?,
+                    None => by_day(unread, &now)?,
+                }
+            }
             List::Rated { .. } => by_rating(articles, &now)?,
-            _ => by_day(articles.into_iter().map(|article| (article, vec![])).collect(), &now)?,
+            List::ToRate => {
+                let articles = articles.into_iter().map(|article| listed(article, vec![], &now));
+                by_day(articles.collect::<Result<_>>()?, &now)?
+            }
         };
         let count = sections.iter().map(|section| section.articles.len()).sum();
         if !retired.is_empty() {
-            sections.push(retired_section(by_story(retired), ranking.is_some(), &now)?);
+            sections.push(Section {
+                name: "Retired".into(),
+                collapsed: true,
+                rating: None,
+                articles: retired,
+            });
         }
         lanes.push(Lane {
             key,
@@ -419,31 +466,32 @@ fn score(article: &Article) -> Option<u8> {
     article.verdict.as_ref().map(|verdict| verdict.score)
 }
 
-fn by_day(stories: Vec<Story>, now: &ZonedDateTime) -> Result<Vec<Section>> {
+fn listed(article: Article, same_story: Vec<Article>, now: &ZonedDateTime) -> Result<ListedArticle> {
+    Ok(ListedArticle {
+        published: moment(article.published_at, now)?,
+        article,
+        reason: None,
+        same_story,
+    })
+}
+
+/// Expects the articles in the order of the days.
+fn by_day(articles: Vec<ListedArticle>, now: &ZonedDateTime) -> Result<Vec<Section>> {
     let mut days: Vec<Section> = Vec::new();
     let mut last_date = None;
-    for (article, same_story) in stories {
-        let date = local(article.listed_at, now)?.date();
-        let published = local(article.published_at, now)?;
-        let text = if published.date() == date {
-            published.strftime("%H:%M").to_string()
-        } else {
-            day_and_time(&published, now)
-        };
-        let at = published.timestamp();
-        let article = ListedArticle {
-            article,
-            published: Moment { at, text },
-            reason: None,
-            same_story,
-        };
+    for mut item in articles {
+        let date = local(item.article.listed_at, now)?.date();
+        let published = local(item.article.published_at, now)?;
+        if published.date() == date {
+            item.published.text = published.strftime("%H:%M").to_string();
+        }
         match days.last_mut() {
-            Some(day) if last_date == Some(date) => day.articles.push(article),
+            Some(day) if last_date == Some(date) => day.articles.push(item),
             _ => days.push(Section {
                 name: day_name(date, now.date()),
                 collapsed: false,
                 rating: None,
-                articles: vec![article],
+                articles: vec![item],
             }),
         }
         last_date = Some(date);
@@ -456,12 +504,7 @@ fn by_rating(articles: Vec<Article>, now: &ZonedDateTime) -> Result<Vec<Section>
     let mut articles = articles.into_iter().peekable();
     let mut saved = Vec::new();
     while let Some(article) = articles.next_if(|article| article.saved) {
-        saved.push(ListedArticle {
-            published: moment(article.published_at, now)?,
-            article,
-            reason: None,
-            same_story: vec![],
-        });
+        saved.push(listed(article, vec![], now)?);
     }
     if !saved.is_empty() {
         sections.push(Section {
@@ -471,8 +514,8 @@ fn by_rating(articles: Vec<Article>, now: &ZonedDateTime) -> Result<Vec<Section>
             articles: saved,
         });
     }
-    let stories = articles.map(|article| (article, vec![])).collect();
-    for day in by_day(stories, now)? {
+    let articles = articles.map(|article| listed(article, vec![], now));
+    for day in by_day(articles.collect::<Result<_>>()?, now)? {
         let mut groups = Rating::ALL.map(|rating| Section {
             name: format!("{} · {}", day.name, rating.label()),
             rating: Some(rating),
@@ -501,13 +544,12 @@ impl Rating {
     }
 }
 
-fn by_score(mut stories: Vec<Story>, now: &ZonedDateTime) -> Result<Vec<Section>> {
-    stories.sort_by_key(|(article, _)| Reverse(score(article)));
+fn by_score(articles: Vec<ListedArticle>) -> Vec<Section> {
     let [mut top, mut unranked, mut middle, mut low] = [
         ("Top picks", false),
         ("Not ranked yet", false),
         ("Worth a look", false),
-        ("Less relevant", true),
+        (LESS_RELEVANT, true),
     ]
     .map(|(name, collapsed)| Section {
         name: name.into(),
@@ -515,55 +557,54 @@ fn by_score(mut stories: Vec<Story>, now: &ZonedDateTime) -> Result<Vec<Section>
         rating: None,
         articles: vec![],
     });
-    for (article, same_story) in stories {
-        let is_check = article.id % CHECKED_SHARE == 0;
-        let (section, reason) = match &article.verdict {
-            _ if article.story_read => (&mut low, Some("You already read about this.".into())),
-            None => (&mut unranked, None),
-            Some(verdict) => {
-                let reason = explain(verdict);
-                match verdict.score {
-                    TOP_SCORE.. => (&mut top, Some(reason)),
-                    LOW_SCORE.. => (&mut middle, Some(reason)),
-                    _ if is_check => (&mut middle, Some(format!("Shown to check the ranking: {reason}"))),
-                    _ => (&mut low, Some(reason)),
-                }
-            }
+    for item in articles {
+        let section = match score(&item.article) {
+            _ if is_low(&item.article) => &mut low,
+            None => &mut unranked,
+            Some(TOP_SCORE..) => &mut top,
+            Some(_) => &mut middle,
         };
-        section.articles.push(ListedArticle {
-            published: moment(article.published_at, now)?,
-            article,
-            reason,
-            same_story,
-        });
+        section.articles.push(item);
     }
     let mut sections = vec![top, unranked, middle, low];
     sections.retain(|section| !section.articles.is_empty());
+    sections
+}
+
+/// Like `by_day`, but the less relevant ones stay collapsed.
+fn by_age(articles: Vec<ListedArticle>, now: &ZonedDateTime) -> Result<Vec<Section>> {
+    let (low, shown): (Vec<_>, Vec<_>) = articles.into_iter().partition(|item| is_low(&item.article));
+    let mut sections = by_day(shown, now)?;
+    if !low.is_empty() {
+        sections.push(Section {
+            name: LESS_RELEVANT.into(),
+            collapsed: true,
+            rating: None,
+            articles: low,
+        });
+    }
     Ok(sections)
 }
 
-fn retired_section(mut stories: Vec<Story>, is_ranked: bool, now: &ZonedDateTime) -> Result<Section> {
-    if is_ranked {
-        stories.sort_by_key(|(article, _)| Reverse(score(article)));
-    }
-    let articles = stories.into_iter().map(|(article, same_story)| {
-        Ok(ListedArticle {
-            published: moment(article.published_at, now)?,
-            reason: article.verdict.as_ref().filter(|_| is_ranked).map(explain),
-            article,
-            same_story,
-        })
-    });
-    Ok(Section {
-        name: "Retired".into(),
-        collapsed: true,
-        rating: None,
-        articles: articles.collect::<Result<_>>()?,
-    })
+fn is_low(article: &Article) -> bool {
+    article.story_read || score(article).is_some_and(|score| score < LOW_SCORE) && !is_check(article)
 }
 
-fn explain(verdict: &Verdict) -> String {
-    format!("{} · {}", verdict.score, verdict.reason)
+fn is_check(article: &Article) -> bool {
+    article.id % CHECKED_SHARE == 0
+}
+
+/// Why a ranked article is listed where it is.
+fn reason(article: &Article) -> Option<String> {
+    if article.story_read && !article.retired {
+        return Some("You already read about this.".into());
+    }
+    let verdict = article.verdict.as_ref()?;
+    let reason = format!("{} · {}", verdict.score, verdict.reason);
+    if verdict.score < LOW_SCORE && is_check(article) && !article.retired {
+        return Some(format!("Shown to check the ranking: {reason}"));
+    }
+    Some(reason)
 }
 
 fn local(seconds: i64, now: &ZonedDateTime) -> Result<ZonedDateTime> {
@@ -1082,7 +1123,13 @@ mod tests {
         ];
         let now = local(at("2026-12-23T09:00:00Z"), &app().now()).unwrap();
 
-        let days = by_day(listed.map(|time| (article(at(time)), vec![])).into(), &now).unwrap();
+        let days = by_day(
+            listed
+                .map(|time| super::listed(article(at(time)), vec![], &now).unwrap())
+                .into(),
+            &now,
+        )
+        .unwrap();
 
         let days: Vec<_> = days
             .iter()
@@ -1321,6 +1368,55 @@ mod tests {
 
         change(&app, r#"{"ids": [2], "saved": true}"#, &[]).await;
         assert!(!page(&app, "/").await.contains("Retired"));
+    }
+
+    #[tokio::test]
+    async fn ranked_articles_can_be_sorted_by_age() {
+        let mut app = app();
+        collect(&app, GOLEM, &["T1.", "T2.", "T3.", "T4.", "T5.", "T6."]).await;
+        rank(
+            &app,
+            &[
+                (1, 99, None),
+                (2, 50, None),
+                (3, 10, None),
+                (5, 90, None),
+                (6, 30, None),
+            ],
+        )
+        .await;
+        app.db
+            .call(|tx| tx.execute("UPDATE articles SET published_at = 1000000 + id * 86400", []))
+            .await
+            .unwrap();
+        collected_days_ago(&app, 5, 8).await;
+        collected_days_ago(&app, 6, 8).await;
+        assert!(!page(&app, "/").await.contains("sort=age"));
+
+        app.ranking = Some(Ranking::default());
+        let board = page(&app, "/").await;
+        assert!(board.contains("/?sort=age#unread"));
+        assert_order(
+            &board,
+            &["T1.", "T4.", "T2.", "Less relevant", "T3.", "Retired", "T5.", "T6."],
+        );
+
+        let board = page(&app, "/?sort=age&source=4").await;
+        assert_order(
+            &board,
+            &[
+                "T4.",
+                "T2.",
+                "50 · Reason 2",
+                "T1.",
+                "Less relevant",
+                "T3.",
+                "Retired",
+                "T6.",
+                "T5.",
+            ],
+        );
+        assert!(!board.contains("Top picks"));
     }
 
     #[tokio::test]
