@@ -176,17 +176,13 @@
     </div>
     {% endif %}
     {% for section in lane.sections %}
-    {% if section.collapsed %}
-    <details class="section" data-section="{{ section.name }}">
+    <details class="section" data-section="{{ section.name }}"
+      {%- if let Some(rating) = section.rating %} data-group="{{ rating.key() }}"{% endif %}
+      {%- if !section.collapsed %} open{% endif %}>
       <summary>
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg>
-        {{ section.name }} ({{ section.articles.len() }}{% if loop.last && lane.more.is_some() %}+{% endif %})
+        <h3>{{ section.name }} ({{ section.articles.len() }}{% if loop.last && lane.more.is_some() %}+{% endif %})</h3>
       </summary>
-    {% else %}
-    <h3 class="group"{% if let Some(rating) = section.rating %} data-group="{{ rating.key() }}"{% endif %}>
-      {{ section.name }}
-    </h3>
-    {% endif %}
     {% for item in section.articles %}
     {% let article = item.article %}
     <article data-id="{{ article.id }}" data-source="{{ article.source_id }}"
@@ -268,7 +264,7 @@
       </footer>
     </article>
     {% endfor %}
-    {% if section.collapsed %}</details>{% endif %}
+    </details>
     {% endfor %}
     {% if lane.key == "unread" && has_unread %}
     <button type="button" data-mark-all aria-label="Mark all shown as read" title="Mark all shown as read">

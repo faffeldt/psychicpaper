@@ -1350,6 +1350,8 @@ mod tests {
 
         app.ranking = Some(Ranking::default());
         let ranked = page(&app, "/").await;
+        assert!(ranked.contains(r#"data-section="Top picks" open>"#));
+        assert!(ranked.contains(r#"data-section="Less relevant">"#));
         assert_order(
             &ranked,
             &[

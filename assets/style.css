@@ -248,7 +248,7 @@ article[data-new] {
 
 article[data-new] > h4::before,
 li[data-new] > span::before,
-summary[data-arrived]::after {
+.section:not([open]) summary[data-arrived]::after {
   padding: 0.0625rem 0.375rem;
   border-radius: 0.25rem;
   background: var(--spark);
@@ -269,12 +269,12 @@ li[data-new] > span::before {
   margin-right: 0.25rem;
 }
 
-summary[data-arrived]::after {
+.section:not([open]) summary[data-arrived]::after {
   content: attr(data-arrived);
   margin-left: 0.5rem;
 }
 
-#unread:has([data-only-new][aria-pressed="true"]) :is(.group, article, .section):not([data-new], :has([data-new])) {
+#unread:has([data-only-new][aria-pressed="true"]) :is(article, .section):not([data-new], :has([data-new])) {
   display: none;
 }
 
@@ -957,20 +957,28 @@ input[aria-invalid] {
   cursor: grab;
 }
 
-.cards > article + article, .section article, .cards > .button, .cards > button {
+.section article + article, .cards > .button, .cards > button {
   margin-top: 0.625rem;
 }
 
-.group, .section summary {
+.section[open] + .section {
+  margin-top: 0.5rem;
+}
+
+.section summary {
   display: flex;
   align-items: center;
-  margin: 0.375rem 0.375rem 0.625rem;
+  margin: 0 0.375rem;
   color: var(--lane);
+}
+
+.section h3 {
   font-size: 0.8125rem;
   font-weight: 600;
 }
 
 .section summary svg {
+  flex: none;
   width: 1rem;
   height: 1rem;
   margin-right: 0.375rem;
@@ -986,7 +994,7 @@ input[aria-invalid] {
 }
 
 /* "::after" already counts the new articles. */
-.group::before, .section summary::before {
+.section summary::before {
   content: "";
   order: 1;
   flex: 1;
@@ -996,20 +1004,16 @@ input[aria-invalid] {
   opacity: 0.4;
 }
 
-article + .group {
-  margin-top: 1.25rem;
-}
-
 [data-group="interested"] {
-  color: var(--spark);
+  --lane: var(--spark);
 }
 
 [data-group="weak_article"] {
-  color: var(--accent);
+  --lane: var(--accent);
 }
 
 [data-group="not_interested"] {
-  color: var(--highlight);
+  --lane: var(--highlight);
 }
 
 .drop-ratings {
