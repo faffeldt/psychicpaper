@@ -47,7 +47,7 @@ pub async fn find_feed(client: &Client, url: &str, now: i64) -> Result<String> {
 
 pub fn client() -> Result<Client> {
     Client::builder()
-        .user_agent(concat!("psychicpaper/", env!("CARGO_PKG_VERSION")))
+        .user_agent("psychicpaper")
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(30))
         // A redirect must not pass a secret in the feed address on to another site.
