@@ -24,7 +24,9 @@ function showBoard(page) {
     const next = page.querySelector(`#${column.id}`);
     const cards = column.querySelector(".cards");
     const scroll = cards.scrollTop;
-    if (cards.querySelector("details[open]")) next.querySelector("details")?.setAttribute("open", "");
+    for (const { dataset } of cards.querySelectorAll("details[open]")) {
+      next.querySelector(`[data-section="${dataset.section}"]`)?.setAttribute("open", "");
+    }
     const count = next.querySelector("h2 span").textContent;
     column.querySelector("h2 span").textContent = count;
     document.querySelector(`.lane-tabs a[href="#${column.id}"] span`).textContent = count;
@@ -74,8 +76,9 @@ function markNew() {
   toggle.textContent = label(unread);
   toggle.hidden = !unread.querySelector("[data-new]");
   if (toggle.hidden) toggle.setAttribute("aria-pressed", false);
-  const collapsed = unread.querySelector("details:has([data-new])");
-  if (collapsed) collapsed.querySelector("summary").dataset.arrived = label(collapsed);
+  for (const collapsed of unread.querySelectorAll("details:has([data-new])")) {
+    collapsed.querySelector("summary").dataset.arrived = label(collapsed);
+  }
 }
 
 // Let the server regroup stories, dates and ratings, including saved articles pinned above the ratings.

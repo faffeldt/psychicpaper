@@ -132,6 +132,18 @@ pub fn end_login(tx: &Transaction) -> rusqlite::Result<()> {
     Ok(())
 }
 
+const SHELF_LIFE: i64 = 7 * 24 * 60 * 60;
+
+/// The other articles are retired. Saving one keeps its whole story, and so does a new article about it.
+/// Counts from the collection, so that an article which arrives late still gets its full time.
+fn is_current(now: i64) -> String {
+    let since = now - SHELF_LIFE;
+    format!(
+        "EXISTS (SELECT 1 FROM articles o
+                 WHERE o.story_id = a.story_id AND (o.saved_at IS NOT NULL OR o.collected_at > {since}))"
+    )
+}
+
 pub struct DueSource {
     pub id: i64,
     pub name: String,
@@ -214,6 +226,8 @@ pub struct Article {
     pub story_id: i64,
     /// Whether an article of this story was read already.
     pub story_read: bool,
+    /// Nobody read it in time.
+    pub retired: bool,
     pub verdict: Option<Verdict>,
 }
 
@@ -237,12 +251,13 @@ pub enum List {
     },
 }
 
-pub fn sources(tx: &Transaction) -> rusqlite::Result<Vec<Source>> {
-    tx.prepare(
+pub fn sources(tx: &Transaction, now: i64) -> rusqlite::Result<Vec<Source>> {
+    tx.prepare(&format!(
         "SELECT id, name, url, last_error, last_success_at, next_fetch_at,
-                (SELECT count(*) FROM articles WHERE source_id = sources.id AND read_at IS NULL)
+                (SELECT count(*) FROM articles a WHERE source_id = sources.id AND read_at IS NULL AND {})
          FROM sources WHERE removed_at IS NULL ORDER BY name COLLATE NOCASE",
-    )?
+        is_current(now)
+    ))?
     .query_map([], |row| {
         Ok(Source {
             id: row.get(0)?,
@@ -361,9 +376,22 @@ pub fn record_failure(tx: &Transaction, source: i64, error: &str, next_fetch_at:
     Ok(())
 }
 
-pub fn articles(tx: &Transaction, list: List, source: Option<i64>, limit: u32) -> rusqlite::Result<Vec<Article>> {
+/// Retired articles come last in Unread.
+pub fn articles(
+    tx: &Transaction,
+    list: List,
+    source: Option<i64>,
+    limit: u32,
+    now: i64,
+) -> rusqlite::Result<Vec<Article>> {
+    let is_current = is_current(now);
     let (listed_at, filter, order, rating) = match list {
-        List::Unread => ("a.published_at", "a.read_at IS NULL AND s.removed_at IS NULL", "", None),
+        List::Unread => (
+            "a.published_at",
+            "a.read_at IS NULL AND s.removed_at IS NULL",
+            "retired,",
+            None,
+        ),
         List::ToRate => ("a.read_at", "a.read_at IS NOT NULL AND f.rating IS NULL", "", None),
         List::Rated { saved, rating, unrated } => (
             "coalesce(a.saved_at, f.rated_at)",
@@ -385,7 +413,7 @@ pub fn articles(tx: &Transaction, list: List, source: Option<i64>, limit: u32) -
                 a.saved_at IS NOT NULL, {listed_at}, f.rating, f.note, s.id,
                 s.removed_at IS NOT NULL, a.story_id,
                 EXISTS (SELECT 1 FROM articles o WHERE o.story_id = a.story_id AND o.read_at IS NOT NULL),
-                v.score, v.reason, v.tags
+                v.score, v.reason, v.tags, NOT {is_current} AS retired
          FROM articles a JOIN sources s ON s.id = a.source_id
              LEFT JOIN feedback f ON f.article_id = a.id
              LEFT JOIN verdicts v ON v.article_id = a.id
@@ -412,6 +440,7 @@ pub fn articles(tx: &Transaction, list: List, source: Option<i64>, limit: u32) -
             story_id: row.get(13)?,
             story_read: row.get(14)?,
             verdict: verdict(row, 15)?,
+            retired: row.get(18)?,
         })
     })?
     .collect()
@@ -602,20 +631,27 @@ pub fn cancel_ranking(tx: &Transaction) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// Unread articles without a verdict for the current rules.
-const UNRANKED: &str =
-    "FROM articles a JOIN sources s ON s.id = a.source_id LEFT JOIN verdicts v ON v.article_id = a.id
-    WHERE a.read_at IS NULL AND s.removed_at IS NULL AND a.published_at >= ?1
-        AND (v.rules_version IS NULL OR v.rules_version <> (SELECT version FROM rules))";
+/// Unread articles without a verdict for the current rules. Retired ones keep the verdict they have.
+fn from_unranked(now: i64) -> String {
+    format!(
+        "FROM articles a JOIN sources s ON s.id = a.source_id LEFT JOIN verdicts v ON v.article_id = a.id
+         WHERE a.read_at IS NULL AND s.removed_at IS NULL AND {}
+             AND (v.rules_version IS NULL OR v.rules_version <> (SELECT version FROM rules))",
+        is_current(now)
+    )
+}
 
-pub fn unranked_count(tx: &Transaction, since: i64) -> rusqlite::Result<u32> {
-    tx.query_row(&format!("SELECT count(*) {UNRANKED}"), [since], |row| row.get(0))
+pub fn unranked_count(tx: &Transaction, now: i64) -> rusqlite::Result<u32> {
+    tx.query_row(&format!("SELECT count(*) {}", from_unranked(now)), [], |row| row.get(0))
 }
 
 /// Whether an article that is due has an older verdict to fall back to.
-pub fn can_cancel_ranking(tx: &Transaction, since: i64) -> rusqlite::Result<bool> {
-    let sql = format!("SELECT EXISTS (SELECT 1 {UNRANKED} AND v.article_id IS NOT NULL)");
-    tx.query_row(&sql, [since], |row| row.get(0))
+pub fn can_cancel_ranking(tx: &Transaction, now: i64) -> rusqlite::Result<bool> {
+    let sql = format!(
+        "SELECT EXISTS (SELECT 1 {} AND v.article_id IS NOT NULL)",
+        from_unranked(now)
+    );
+    tx.query_row(&sql, [], |row| row.get(0))
 }
 
 /// How many articles got a verdict for the current rules since then.
@@ -628,14 +664,15 @@ pub fn ranked_count(tx: &Transaction, since: i64) -> rusqlite::Result<u32> {
 }
 
 /// The newest ones come first.
-pub fn unranked(tx: &Transaction, since: i64, skip: &[i64], limit: u32) -> rusqlite::Result<Vec<Candidate>> {
+pub fn unranked(tx: &Transaction, now: i64, skip: &[i64], limit: u32) -> rusqlite::Result<Vec<Candidate>> {
     tx.prepare(&format!(
         "SELECT a.id, s.name, {SHORT_TITLE}, a.teaser
-         {UNRANKED}
-             AND a.id NOT IN (SELECT value FROM json_each(?2))
-         ORDER BY a.published_at DESC, a.id DESC LIMIT ?3"
+         {}
+             AND a.id NOT IN (SELECT value FROM json_each(?1))
+         ORDER BY a.published_at DESC, a.id DESC LIMIT ?2",
+        from_unranked(now)
     ))?
-    .query_map(params![since, json_ids(skip), limit], candidate)?
+    .query_map(params![json_ids(skip), limit], candidate)?
     .collect()
 }
 
@@ -905,7 +942,7 @@ mod tests {
     }
 
     async fn titles(db: &Db, list: List) -> Vec<String> {
-        let articles = db.call(move |tx| articles(tx, list, None, 100)).await.unwrap();
+        let articles = db.call(move |tx| articles(tx, list, None, 100, 0)).await.unwrap();
         articles.into_iter().map(|article| article.title).collect()
     }
 
@@ -971,7 +1008,7 @@ mod tests {
         let rate = async |feedback: Option<Feedback>| {
             db.call(move |tx| {
                 set_feedback(tx, &[1], feedback.as_ref(), 110)?;
-                let article = articles(tx, UNREAD, None, 100)?.pop().unwrap();
+                let article = articles(tx, UNREAD, None, 100, 0)?.pop().unwrap();
                 Ok((rated_count(tx)?, article.rating, article.note))
             })
             .await
@@ -1003,6 +1040,6 @@ mod tests {
 
         let db = Db::open(&path).unwrap();
         assert_eq!(titles(&db, SAVED).await, ["Kept"]);
-        assert_eq!(db.call(sources).await.unwrap().len(), 5);
+        assert_eq!(db.call(|tx| sources(tx, 0)).await.unwrap().len(), 5);
     }
 }

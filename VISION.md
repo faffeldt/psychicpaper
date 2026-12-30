@@ -24,7 +24,7 @@ It runs on my own server, learns what I like, and always sends me to the origina
 - **AI is an extension.**
   Collecting, reading and saving work fully without it, and keep working when it fails.
 - **Nothing disappears silently.**
-  Low-ranked articles are collapsed, never hidden or deleted.
+  Low-ranked articles, and those unread for a week, are collapsed, never hidden or deleted.
 - **I stay in control.**
   My written rules always win over what the AI has learned.
   Every learned change is visible and can be undone.

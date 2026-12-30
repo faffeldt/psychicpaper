@@ -36,7 +36,8 @@ One container, one SQLite file, works without AI too.
 - **Groups:** the same story from several sources becomes one card.
 - **Listens:** tell the agent "less about cloud regions" or "add simonwillison.net".
   Changes to rules, ratings and sources can be undone.
-- **Stays finishable:** one board with Unread, To rate and Rated. Mark, save, comment, or undo.
+- **Stays finishable:** unread articles retire after 7 days into a collapsed section. Saved ones stay.
+  One board with Unread, To rate and Rated. Mark, save, comment, or undo.
 - **Fits your hands:** drag and drop, keyboard, phone, light and dark theme.
 - **Links, not content:** a click opens the original article.
 
@@ -110,7 +111,7 @@ export PSYCHICPAPER_AI_KEY_COMMAND='pi auth print-bearer-token --provider openai
 
 The container image does not include pi.
 
-- **Ranking** scores unread articles of the last 14 days, based on your rules, your ratings, and what you opened or saved.
+- **Ranking** scores unread articles until they retire, based on your rules, your ratings, and what you opened or saved.
   New ratings count for articles ranked after them. "Rank again" on the daily page, or asking the agent,
   applies them to all unread ones. Cancel keeps the old score of those that are not done yet.
   Low ones are collapsed, never hidden. About one in ten of them is shown anyway, to check the ranking.
