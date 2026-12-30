@@ -691,7 +691,7 @@ mod tests {
         assert!(!names(&agent).await.contains(&"Golem".into()));
         undo_last_change(&agent).await;
         assert!(names(&agent).await.contains(&"Golem".into()));
-        let list = List::Unread;
+        let list = List::Unread { oldest_first: false };
         assert_eq!(
             agent
                 .db

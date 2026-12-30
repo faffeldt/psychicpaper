@@ -242,7 +242,9 @@ pub struct Verdict {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum List {
-    Unread,
+    Unread {
+        oldest_first: bool,
+    },
     ToRate,
     Rated {
         saved: bool,
@@ -386,10 +388,14 @@ pub fn articles(
 ) -> rusqlite::Result<Vec<Article>> {
     let is_current = is_current(now);
     let (listed_at, filter, order, rating) = match list {
-        List::Unread => (
+        List::Unread { oldest_first } => (
             "a.published_at",
             "a.read_at IS NULL AND s.removed_at IS NULL",
-            "retired,",
+            if oldest_first {
+                "retired, a.published_at,"
+            } else {
+                "retired,"
+            },
             None,
         ),
         List::ToRate => ("a.read_at", "a.read_at IS NOT NULL AND f.rating IS NULL", "", None),
@@ -924,7 +930,7 @@ mod tests {
     use super::*;
 
     const GOLEM: i64 = 4;
-    const UNREAD: List = List::Unread;
+    const UNREAD: List = List::Unread { oldest_first: false };
     const SAVED: List = List::Rated {
         saved: true,
         rating: None,

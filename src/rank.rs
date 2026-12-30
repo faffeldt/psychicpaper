@@ -334,7 +334,7 @@ mod tests {
     }
 
     async fn unread(ranker: &Ranker) -> Vec<Article> {
-        let list = List::Unread;
+        let list = List::Unread { oldest_first: false };
         let mut articles = ranker
             .db
             .call(move |tx| db::articles(tx, list, None, 100, NOW))

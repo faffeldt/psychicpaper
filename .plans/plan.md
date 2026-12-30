@@ -82,7 +82,7 @@ Built:
 - Each score is stored with its reason, model and rules version.
 - Daily page: top picks, not ranked yet, worth a look, then collapsed low-ranked articles.
   About one in ten low ones is shown anyway as a check.
-- Switch in Unread to sort by age instead, low-ranked articles stay collapsed
+- Sort menu for Unread: by rank or age, in both directions, low-ranked articles stay collapsed
 - Each article gets up to three topic tags from a fixed list, in the same request as its score.
 - Without a model, or while the provider fails, new articles are still listed.
 
